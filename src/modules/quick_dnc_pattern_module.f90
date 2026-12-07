@@ -26,8 +26,8 @@
 !                                                                     !
 ! Used by the pair-list integral screening (quick_dnc_screen_module)   !
 ! and the CFMM exchange safety (quick_cfmm_module). Holds no matrix    !
-! values. blk_off and nval give where each block's values would start  !
-! in a block-sparse matrix on the pattern (reported, not used here).   !
+! values; the optional block-sparse storage (quick_bcsr_module) puts   !
+! its values on these patterns (blk_off, nval are its offsets).        !
 !---------------------------------------------------------------------!
 module quick_dnc_pattern_module
 

@@ -796,6 +796,10 @@ subroutine iclass_cshell(I,J,K,L,NNA,NNC,NNAB,NNCD)
    use quick_molspec_module, only: xyz
    use quick_constants_module, only: X0
    use quick_shellpair_module, only: quick_spl, spl_active, spl_pij, spl_pkl
+#ifndef NO_DNC_BCSR
+   use quick_dnc_bcsr_fock_module, only: dnc_bcsr_on, dnc_bcsr_set_quartet, &
+        dnc_bcsr_digest_cshell, dnc_bcsr_digest_oshell
+#endif
    use ISO_FORTRAN_ENV, only: int32, int64
 
    implicit none
@@ -983,6 +987,10 @@ subroutine iclass_cshell(I,J,K,L,NNA,NNC,NNAB,NNCD)
    LLL2=quick_basis%ksumtype(LL)+NBL2
 
    ! block-sparse digestion alongside the dense one (divide and conquer)
+#ifndef NO_DNC_BCSR
+   if (dnc_bcsr_on) call dnc_bcsr_set_quartet(quick_basis%katom(II), quick_basis%katom(JJ), &
+        quick_basis%katom(KK), quick_basis%katom(LL))
+#endif
 
    if (quick_method%nodirect) then
 #ifdef COMPILE_AOINT
@@ -1065,7 +1073,13 @@ subroutine iclass_cshell(I,J,K,L,NNA,NNC,NNAB,NNCD)
                   do LLL=LLL1,LLL2
                      call hrrwhole
 #ifdef OSHELL
+#ifndef NO_DNC_BCSR
+                     if (dnc_bcsr_on) call dnc_bcsr_digest_oshell(III,JJJ,KKK,LLL,Y)
+#endif
 #else
+#ifndef NO_DNC_BCSR
+                     if (dnc_bcsr_on) call dnc_bcsr_digest_cshell(III,JJJ,KKK,LLL,Y)
+#endif
 #endif
 #ifdef OSHELL
                      DENSELK=quick_qm_struct%dense(LLL,KKK)+quick_qm_struct%denseb(LLL,KKK)
@@ -1131,7 +1145,13 @@ subroutine iclass_cshell(I,J,K,L,NNA,NNC,NNAB,NNCD)
                      if(III.LT.KKK)then
                         call hrrwhole
 #ifdef OSHELL
+#ifndef NO_DNC_BCSR
+                        if (dnc_bcsr_on) call dnc_bcsr_digest_oshell(III,JJJ,KKK,LLL,Y)
+#endif
 #else
+#ifndef NO_DNC_BCSR
+                        if (dnc_bcsr_on) call dnc_bcsr_digest_cshell(III,JJJ,KKK,LLL,Y)
+#endif
 #endif
                           !write(*,*) Y,III,JJJ,KKK,LLL
                         if(III.lt.JJJ.and.KKK.lt.LLL)then
@@ -1326,7 +1346,13 @@ subroutine iclass_cshell(I,J,K,L,NNA,NNC,NNAB,NNCD)
                         if(JJJ.LE.LLL)then
                            call hrrwhole
 #ifdef OSHELL
+#ifndef NO_DNC_BCSR
+                           if (dnc_bcsr_on) call dnc_bcsr_digest_oshell(III,JJJ,KKK,LLL,Y)
+#endif
 #else
+#ifndef NO_DNC_BCSR
+                           if (dnc_bcsr_on) call dnc_bcsr_digest_cshell(III,JJJ,KKK,LLL,Y)
+#endif
 #endif
                            !   write(*,*) Y, III,JJJ,KKK,LLL
                            if(III.eq.JJJ.and.III.eq.KKK.and.III.eq.LLL)then

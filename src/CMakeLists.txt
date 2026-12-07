@@ -36,6 +36,11 @@ set(QUICK_MODULES_SOURCES
 	quick_grad_oshell_module.f90 quick_dftd3_module.f90 quick_molden_module.f90
 	quick_oeproperties_module.f90)
 
+# optional block-sparse storage for DnC matrices (-DDNC_BCSR=OFF leaves it out)
+if(DNC_BCSR)
+	list(APPEND QUICK_MODULES_SOURCES quick_bcsr_module.f90 quick_dnc_bcsr_fock_module.f90)
+endif()
+
 set(QUICK_SUBS_FORTRAN_SOURCES Angles.f90 copyDMat.f90 copySym.f90
 	degen.f90 denspt.f90 dipole.f90 EffChar.f90
 	findBlock.f90 fmt.f90 getinum.f90
@@ -95,6 +100,7 @@ set(QUICK_GENERAL_SOURCES initialize.f90 read_job_and_atom.f90
 set(QUICK_GPU_FORTRAN_SOURCE gpu/${QUICK_GPU_TARGET_NAME}/gpu_write_info.f90)
 
 set(TEST_API_SOURCES quick_api_test.f90)
+set(TEST_BCSR_SOURCES quick_bcsr_test.f90)
 set(MAIN_SOURCES main.f90)
 
 
@@ -342,6 +348,17 @@ if(HDF5)
 endif()
 config_module_dirs(test-api quick/serial libxc/serial)
 target_link_libraries(test-api libquick)
+
+# Unit tests of the block-sparse matrix module; built, not installed.
+# Run with ./test-bcsr from the build tree (exit status 1 on failure).
+if(DNC_BCSR)
+add_executable(test-bcsr ${TEST_BCSR_SOURCES})
+set_target_properties(test-bcsr PROPERTIES LINKER_LANGUAGE Fortran)
+target_compile_options(test-bcsr PRIVATE
+	"$<$<COMPILE_LANGUAGE:Fortran>:${OPT_FFLAGS}>")
+config_module_dirs(test-bcsr quick/serial libxc/serial)
+target_link_libraries(test-bcsr libquick)
+endif()
 
 install(TARGETS quick DESTINATION ${BINDIR} EXPORT QUICK)
 install(TARGETS test-api DESTINATION ${BINDIR} EXPORT QUICK)

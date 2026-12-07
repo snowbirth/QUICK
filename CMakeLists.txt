@@ -46,6 +46,7 @@ if(HDF5)
 endif()
 
 option(ENABLEF "Enables the support for f functions in the ERI code." FALSE)
+option(DNC_BCSR "Build the optional block-sparse (BCSR) storage for divide and conquer matrices and its Fock check (QUICK_BCSR_FOCK_CHECK). The DnC pair screening and CFMM do not need it." TRUE)
 
 # Compiler flags
 # These should really go into cmake/CompilerFlags.cmake but with the
@@ -391,6 +392,11 @@ endif()
 # set general preprocessor flag for enabling F functions
 if(ENABLEF)
   add_definitions(-DENABLEF)
+endif()
+
+# without the optional DnC block-sparse storage
+if(NOT DNC_BCSR)
+  add_definitions(-DNO_DNC_BCSR)
 endif()
 
 # CUDA compiler flags

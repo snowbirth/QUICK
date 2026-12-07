@@ -24,6 +24,10 @@
      use quick_oei_module, only:get1eEnergy,get1e
      use quick_shellpair_module, only: quick_spl
      use quick_dnc_pattern_module, only: patP, patF, dnc_patterns_setup, dnc_pattern_find
+#ifndef NO_DNC_BCSR
+     use quick_dnc_bcsr_fock_module, only: dnc_bcsr_setup, dnc_bcsr_begin_build, dnc_bcsr_end_build, &
+          dnc_bcsr_compare, Ga
+#endif
      use quick_files_module, only: iOutFile
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
      use quick_divcon_module, only: GPUUseCompactO, GPUCompactOBuf, GPUFragOffset
@@ -345,13 +349,17 @@
   ! the four loops over shells. With QUICK_PAIR_ERI_CHECK set in the
   ! environment, the four-loop result is computed as well and the
   ! largest difference printed, for validating the pair-list path.
+  ! With QUICK_BCSR_FOCK_CHECK set, the integrals are also digested into
+  ! block-sparse storage (quick_dnc_bcsr_fock_module) and that G is
+  ! compared with the dense one on every Fock-pattern block.
   !-----------------------------------------------------------------
   subroutine dnc_two_electron_serial()
      integer :: ish_first, stat
-     double precision :: t0, t1, t2
-     double precision, allocatable :: obefore(:,:), oref(:,:)
+     double precision :: t0, t1, t2, t3, t4, drop, dg, gmax, gout, pout
+     double precision, allocatable :: obefore(:,:), oref(:,:), obc(:,:)
      character(len=8) :: env
-     logical :: check
+     logical :: check, bcheck
+     logical, save :: bcheck_noted = .false.
 
      if (quick_spl%npair == 0) then
         if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
@@ -377,11 +385,54 @@
         quick_qm_struct%o = obefore
      endif
 
+     call get_environment_variable('QUICK_BCSR_FOCK_CHECK', env, status=stat)
+     bcheck = (stat == 0 .or. stat == -1)
+     if (bcheck) then
+        call get_environment_variable('QUICK_CFMM', status=stat)
+        if (stat == 0 .or. stat == -1) then
+           ! the far field is added to the dense Fock matrix only
+           if (.not. bcheck_noted) write(iOutFile,'(" BCSR FOCK CHECK: skipped with QUICK_CFMM", &
+                &" (the far-field J is not digested into the block-sparse copy)")')
+           bcheck_noted = .true.
+           bcheck = .false.
+        endif
+     endif
+#ifdef NO_DNC_BCSR
+     ! built without the optional block-sparse storage (-DDNC_BCSR=OFF)
+     if (bcheck .and. .not. bcheck_noted) write(iOutFile,'(" BCSR FOCK CHECK: not available,", &
+          &" QUICK was built with -DDNC_BCSR=OFF")')
+     if (bcheck) bcheck_noted = .true.
+     bcheck = .false.
+#else
+     if (bcheck) then
+        allocate(obc(nbasis,nbasis))
+        obc = quick_qm_struct%o
+        call dnc_bcsr_setup(.false.)
+        call dnc_bcsr_begin_build(quick_qm_struct%dense, quick_method%x_hybrid_coeff)
+     endif
+#endif
+     call cpu_time(t3)
+
      call dnc_cfmm_begin()
      call dnc_screen_stats_begin()
      call getCshellEriDCPairs(1, 1)
      call dnc_screen_stats_end()
      call dnc_cfmm_end()
+
+#ifndef NO_DNC_BCSR
+     if (bcheck) then
+        call cpu_time(t4)
+        call dnc_bcsr_end_build(drop)
+        obc = quick_qm_struct%o - obc
+        call dnc_bcsr_compare(Ga, obc, quick_qm_struct%dense, dg, gmax, gout, pout)
+        write(iOutFile,'(" BCSR FOCK CHECK: max |G(BCSR) - G(dense)| = ",es10.3,"   max |G| = ",es10.3, &
+             &"   outside F pattern: |G| ",es10.3,", dropped ",es10.3,"   outside P pattern: |P| ",es10.3, &
+             &"   cpu s ",f9.2)') dg, gmax, gout, drop, pout, t4-t3
+        write(iOutFile,'(" BCSR FOCK CHECK: blocks P ",i0," (",i0," values), F ",i0," (",i0," values); dense ",i0)') &
+             patP%nblk, patP%nval, patF%nblk, patF%nval, int(nbasis,8)**2
+        deallocate(obc)
+     endif
+#endif
 
      if (check) then
         call cpu_time(t2)

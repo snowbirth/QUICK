@@ -324,10 +324,56 @@
 contains
 
   !-----------------------------------------------------------------
-  ! Serial pair-list two-electron build.
+  ! Serial pair-list two-electron build. With QUICK_BCSR_FOCK_CHECK set,
+  ! the integrals are also digested into block-sparse storage and the
+  ! alpha and beta G compared with the dense ones on the Fock pattern.
   !-----------------------------------------------------------------
   subroutine dnc_two_electron_serial_open()
+#ifndef NO_DNC_BCSR
+     use quick_dnc_bcsr_fock_module, only: dnc_bcsr_setup, dnc_bcsr_begin_build, dnc_bcsr_end_build, &
+          dnc_bcsr_compare, Ga, Gb
+#endif
+     integer :: stat
+     double precision :: t3, t4, drop, dga, dgb, gmaxa, gmaxb, gouta, goutb, pouta, poutb
+     double precision, allocatable :: oa(:,:), ob(:,:)
+     logical :: bcheck
+     logical, save :: bcheck_noted = .false.
+
+     call get_environment_variable('QUICK_BCSR_FOCK_CHECK', status=stat)
+     bcheck = (stat == 0 .or. stat == -1)
+#ifdef NO_DNC_BCSR
+     ! built without the optional block-sparse storage (-DDNC_BCSR=OFF)
+     if (bcheck .and. .not. bcheck_noted) write(iOutFile,'(" BCSR FOCK CHECK: not available,", &
+          &" QUICK was built with -DDNC_BCSR=OFF")')
+     if (bcheck) bcheck_noted = .true.
+     bcheck = .false.
+#else
+     if (bcheck) then
+        allocate(oa(nbasis,nbasis), ob(nbasis,nbasis))
+        oa = quick_qm_struct%o
+        ob = quick_qm_struct%ob
+        call dnc_bcsr_setup(.true.)
+        call dnc_bcsr_begin_build(quick_qm_struct%dense, quick_method%x_hybrid_coeff, quick_qm_struct%denseb)
+     endif
+#endif
+     call cpu_time(t3)
+
      call getOshellEriDCPairs(1, 1)
+
+#ifndef NO_DNC_BCSR
+     if (bcheck) then
+        call cpu_time(t4)
+        call dnc_bcsr_end_build(drop)
+        oa = quick_qm_struct%o - oa
+        ob = quick_qm_struct%ob - ob
+        call dnc_bcsr_compare(Ga, oa, quick_qm_struct%dense, dga, gmaxa, gouta, pouta)
+        call dnc_bcsr_compare(Gb, ob, quick_qm_struct%denseb, dgb, gmaxb, goutb, poutb)
+        write(iOutFile,'(" BCSR FOCK CHECK: max |G(BCSR) - G(dense)| = ",es10.3,"   max |G| = ",es10.3, &
+             &"   outside F pattern: |G| ",es10.3,", dropped ",es10.3,"   outside P pattern: |P| ",es10.3, &
+             &"   cpu s ",f9.2)') max(dga,dgb), max(gmaxa,gmaxb), max(gouta,goutb), drop, max(pouta,poutb), t4-t3
+        deallocate(oa, ob)
+     endif
+#endif
   end subroutine dnc_two_electron_serial_open
 
   end subroutine uscf_operatordc
