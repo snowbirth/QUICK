@@ -33,8 +33,30 @@ source ../install/quick.rc   # sets QUICK_BASIS, PATH, LD_LIBRARY_PATH, LIBRARY_
 > cmake --install .
 > source ../install/quick.rc
 > ```
-> Adjust `gcc-15`/`g++-15` to match the version installed by Homebrew
-> (`ls /opt/homebrew/bin/gcc-*`).
+> Adjust `gcc-15`/`g++-15`/`gfortran-15` to match a version installed by Homebrew
+> (`ls /opt/homebrew/bin/gcc-*`). CI's macOS jobs use GCC 15, so `brew install gcc@15`
+> gives the closest match to what is actually tested; Homebrew's unsuffixed `gcc`
+> may well be newer.
+>
+> **MPI on macOS — do NOT pass the MPI wrappers as the compilers.** It is tempting
+> to add `-DMPI=TRUE` to the command above and point `CMAKE_C_COMPILER` and friends
+> at `mpicc`/`mpicxx`/`mpif90`. That produces a `quick.MPI` which builds and runs,
+> passes every non-DnC test, and then returns **zero electronic energy for every
+> divide-and-conquer test** (total energy == `CORE_CORE REPULSION`) at any rank
+> count, including `-np 1`. The wrappers inject MPI flags and CMake's `FindMPI`
+> then layers its own on top. Pass the plain compilers and let `FindMPI` do the
+> work, exactly as CI does:
+> ```bash
+> cmake .. -DCOMPILER=AUTO -DENABLEF=FALSE -DMPI=TRUE \
+>   -DCMAKE_INSTALL_PREFIX=$PWD/../install \
+>   -DCMAKE_C_COMPILER=/opt/homebrew/bin/gcc-15 \
+>   -DCMAKE_CXX_COMPILER=/opt/homebrew/bin/g++-15 \
+>   -DCMAKE_Fortran_COMPILER=/opt/homebrew/bin/gfortran-15
+> ```
+> A correct configure prints `Found MPI_Fortran: .../libmpi_usempif08.dylib`. Verify
+> any new MPI build with one DnC test before trusting a full run:
+> `mpirun -np 2 install/bin/quick.MPI test/ene_ethane_rhf_631gss_divcon_atom.in`
+> must give `-79.237332085`, not `42.231772012`.
 
 **Key CMake options:**
 
