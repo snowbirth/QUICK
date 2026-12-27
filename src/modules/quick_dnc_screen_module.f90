@@ -114,15 +114,21 @@ contains
    subroutine scr_update(dense, denseb)
       use quick_basis_module, only: quick_basis
       use quick_shellpair_module, only: quick_spl
-      double precision, intent(in) :: dense(:,:)
-      double precision, intent(in), optional :: denseb(:,:)
+      ! inout: on the first call the starting density is fitted to the
+      ! density pattern (fit_start_density); later calls only read it
+      double precision, intent(inout) :: dense(:,:)
+      double precision, intent(inout), optional :: denseb(:,:)
       integer :: a, b, k, i, j, mu, nu, nsa, mu1, mu2, nu1, nu2, p
       integer(int64) :: o
       double precision :: d
 
       if (.not. checked_start) then
-         call check_outside(dense)
-         if (present(denseb)) call check_outside(denseb)
+         if (present(denseb)) then
+            call fit_start_density(dense, 'alpha')
+            call fit_start_density(denseb, 'beta')
+         else
+            call fit_start_density(dense, 'total')
+         endif
          checked_start = .true.
       endif
 
@@ -177,25 +183,55 @@ contains
    end function lookup
 
 
-   subroutine check_outside(dense)
+   !------------------------------------------------------------------
+   ! The screening keeps density values only inside the DnC density
+   ! pattern, where the DnC density is nonzero from the first density
+   ! assembly on. A starting density from a guess that does not know the
+   ! DnC subsystems (MFCC fragments, a smaller buffer than the guess was
+   ! built for, ...) can have elements outside it; screened against the
+   ! pattern, the first Fock build would silently drop quartets those
+   ! elements need. They are set to zero instead, which makes the starting
+   ! density one the DnC SCF itself could produce. Only the starting point
+   ! changes: from the first assembly on the density is exactly zero there
+   ! anyway. Every rank holds the full density, so all ranks remove the
+   ! same elements; master reports what was removed.
+   !------------------------------------------------------------------
+   subroutine fit_start_density(dense, label)
       use quick_files_module, only: iOutFile
-      double precision, intent(in) :: dense(:,:)
+      use quick_mpi_module, only: master
+      use quick_calculated_module, only: quick_qm_struct
+      double precision, intent(inout) :: dense(:,:)
+      character(len=*), intent(in) :: label
       integer :: mu, nu
-      double precision :: pmax
+      integer(int64) :: nout
+      double precision :: pmax, ne0, ne1
+      logical :: have_s
+      have_s = allocated(quick_qm_struct%s)
       pmax = 0.0d0
+      nout = 0
+      ne0 = 0.0d0
+      ne1 = 0.0d0
       do nu = 1, size(dense,2)
          do mu = 1, size(dense,1)
-            if (dnc_pattern_find(patP, patP%ao_atom(mu), patP%ao_atom(nu)) == 0) &
-               pmax = max(pmax, abs(dense(mu,nu)))
+            if (have_s) ne0 = ne0 + dense(mu,nu)*quick_qm_struct%s(mu,nu)
+            if (dnc_pattern_find(patP, patP%ao_atom(mu), patP%ao_atom(nu)) == 0) then
+               if (dense(mu,nu) /= 0.0d0) then
+                  pmax = max(pmax, abs(dense(mu,nu)))
+                  nout = nout + 1
+                  dense(mu,nu) = 0.0d0
+               endif
+            endif
+            if (have_s) ne1 = ne1 + dense(mu,nu)*quick_qm_struct%s(mu,nu)
          enddo
       enddo
-      if (pmax > 0.0d0) then
-         write(iOutFile,'(" DnC pair screening: the starting density has elements outside the DnC", &
-              &" density pattern (max |P| = ",es10.3,"). Rerun with QUICK_SCREEN_OLD=1.")') pmax
-         call PrtErr(iOutFile, 'DnC pair screening: starting density outside the density pattern')
-         call quick_exit(iOutFile, 1)
+      if (nout > 0 .and. master) then
+         write(iOutFile,'(" DnC pair screening: the starting density (",a,") had ",i0," elements outside the", &
+              &" DnC density pattern (max |P| = ",es10.3,"); they were set to zero.")') label, nout, pmax
+         if (have_s) write(iOutFile,'(" DnC pair screening: electron count Tr(PS) of the starting density ", &
+              &f16.6," -> ",f16.6)') ne0, ne1
+         call flush(iOutFile)
       endif
-   end subroutine check_outside
+   end subroutine fit_start_density
 
 
    ! Spread the pattern rows of the bra pair's atoms into rowP/rowF.
