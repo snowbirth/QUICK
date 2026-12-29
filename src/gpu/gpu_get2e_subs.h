@@ -346,7 +346,15 @@ __device__ static inline void iclass_spdf10
         int jj_start = devSim.prim_start[JJ];
         
         QUICKDouble AB, Px, Py, Pz;
-        if (devSim.expoSum != NULL) {
+        // GPUPAIRCUT step 5: the values of this primitive pair of listed pair PAB
+        const QUICKULL qab = (devSim.pairAB != NULL)
+            ? devSim.pairPrimOff[PAB] + (QUICKULL) JJJ * kPrimI + III : 0;
+        if (devSim.pairAB != NULL) {
+            AB = devSim.pairAB[qab];
+            Px = devSim.pairPx[qab];
+            Py = devSim.pairPy[qab];
+            Pz = devSim.pairPz[qab];
+        } else if (devSim.expoSum != NULL) {
             AB = LOC2(devSim.expoSum, ii_start + III, jj_start + JJJ, devSim.prim_total, devSim.prim_total);
             Px = LOC2(devSim.weightedCenterX, ii_start + III, jj_start + JJJ, devSim.prim_total, devSim.prim_total);
             Py = LOC2(devSim.weightedCenterY, ii_start + III, jj_start + JJJ, devSim.prim_total, devSim.prim_total);
@@ -365,7 +373,9 @@ __device__ static inline void iclass_spdf10
                 ? devSim.pairPrim[devSim.pairPrimOff[PAB] + (QUICKULL) JJJ * kPrimI + III]
                 : LOC2(devSim.cutPrim, kStartI + III, kStartJ + JJJ, devSim.jbasis, devSim.jbasis));
         QUICKDouble X1;
-        if (devSim.Xcoeff != NULL) {
+        if (devSim.pairX != NULL) {
+            X1 = devSim.pairX[qab];
+        } else if (devSim.Xcoeff != NULL) {
             X1 = LOC4(devSim.Xcoeff, kStartI + III, kStartJ + JJJ, I - devSim.Qstart[II], J - devSim.Qstart[JJ],
                     devSim.jbasis, devSim.jbasis, 2, 2);
         } else {
@@ -396,7 +406,14 @@ __device__ static inline void iclass_spdf10
                 int kk_start = devSim.prim_start[KK];
                 int ll_start = devSim.prim_start[LL];
                 QUICKDouble CD, Qx, Qy, Qz;
-                if (devSim.expoSum != NULL) {
+                const QUICKULL qcd = (devSim.pairAB != NULL)
+                    ? devSim.pairPrimOff[PCD] + (QUICKULL) LLL * kPrimK + KKK : 0;
+                if (devSim.pairAB != NULL) {
+                    CD = devSim.pairAB[qcd];
+                    Qx = devSim.pairPx[qcd];
+                    Qy = devSim.pairPy[qcd];
+                    Qz = devSim.pairPz[qcd];
+                } else if (devSim.expoSum != NULL) {
                     CD = LOC2(devSim.expoSum, kk_start + KKK, ll_start + LLL, devSim.prim_total, devSim.prim_total);
                     Qx = LOC2(devSim.weightedCenterX, kk_start + KKK, ll_start + LLL, devSim.prim_total, devSim.prim_total);
                     Qy = LOC2(devSim.weightedCenterY, kk_start + KKK, ll_start + LLL, devSim.prim_total, devSim.prim_total);
@@ -410,7 +427,9 @@ __device__ static inline void iclass_spdf10
                  X2 is the multiplication of four indices normalized coeffecient
                  */
                 QUICKDouble X2;
-                if (devSim.Xcoeff != NULL) {
+                if (devSim.pairX != NULL) {
+                    X2 = sqrt(ABCD) * X1 * devSim.pairX[qcd];
+                } else if (devSim.Xcoeff != NULL) {
 #if defined(USE_TEXTURE) && defined(USE_TEXTURE_XCOEFF)
                     int2 XcoeffInt2 = tex1Dfetch(tex_Xcoeff, L - devSim.Qstart[LL] +
                             (K - devSim.Qstart[KK] + ((kStartL + LLL) + (kStartK + KKK) * devSim.jbasis) * 2) * 2);

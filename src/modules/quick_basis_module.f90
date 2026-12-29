@@ -436,7 +436,10 @@ contains
       gpu_pair_cutoffs = quick_method%DIVCON .and. on .and. quick_method%HF &
             .and. (.not. quick_method%MP2) .and. (.not. quick_method%DCMP2only) &
             .and. (.not. quick_method%grad) .and. (.not. quick_method%opt) &
-            .and. (.not. quick_method%freq) .and. (.not. quick_method%nodirect)
+            .and. (.not. quick_method%freq) .and. (.not. quick_method%nodirect) &
+            .and. (.not. quick_method%ext_grid) .and. (.not. quick_method%esp_charge)
+   ! (ext_grid, esp_charge: compute_oeprop reads the dense primitive-pair
+   ! tables, which GPUPAIRCUT does not build)
    end function gpu_pair_cutoffs
 
 

@@ -138,7 +138,7 @@ __device__ static inline void OEI_ATOMIC_ADD_O(const int row, const int col, con
 
 
 __device__ static inline void iclass_oei(unsigned int I, unsigned int J, unsigned int II, unsigned int JJ,
-        unsigned int iatom, unsigned int totalatom, QUICKDouble * const YVerticalTemp,
+        unsigned int IDX, unsigned int iatom, unsigned int totalatom, QUICKDouble * const YVerticalTemp,
         QUICKDouble * const store, QUICKDouble * const store2) {
     /*
        kAtom A, B  is the coresponding atom for shell II, JJ
@@ -203,7 +203,15 @@ __device__ static inline void iclass_oei(unsigned int I, unsigned int J, unsigne
            Those two are pre-calculated in CPU stage.
         */
         QUICKDouble Zeta, Px, Py, Pz;
-        if (devSim.expoSum != NULL) {
+        // GPUPAIRCUT step 5: the values of this primitive pair of pair IDX of the list
+        const QUICKULL qp = (devSim.oeiAB != NULL)
+            ? devSim.oeiPrimOff[IDX] + (QUICKULL) JJJ * kPrimI + III : 0;
+        if (devSim.oeiAB != NULL) {
+            Zeta = devSim.oeiAB[qp];
+            Px = devSim.oeiPx[qp];
+            Py = devSim.oeiPy[qp];
+            Pz = devSim.oeiPz[qp];
+        } else if (devSim.expoSum != NULL) {
             Zeta = LOC2(devSim.expoSum, ii_start + III, jj_start + JJJ, devSim.prim_total, devSim.prim_total);
             Px = LOC2(devSim.weightedCenterX, ii_start + III, jj_start + JJJ, devSim.prim_total, devSim.prim_total);
             Py = LOC2(devSim.weightedCenterY, ii_start + III, jj_start + JJJ, devSim.prim_total, devSim.prim_total);
@@ -214,7 +222,9 @@ __device__ static inline void iclass_oei(unsigned int I, unsigned int J, unsigne
 
         // get Xcoeff, which is a product of overlap prefactor and contraction coefficients
         QUICKDouble Xcoeff_oei;
-        if (devSim.Xcoeff_oei != NULL) {
+        if (devSim.oeiX != NULL) {
+            Xcoeff_oei = devSim.oeiX[qp];
+        } else if (devSim.Xcoeff_oei != NULL) {
             Xcoeff_oei = LOC4(devSim.Xcoeff_oei, kStartI + III, kStartJ + JJJ,
                     I - devSim.Qstart[II], J - devSim.Qstart[JJ], devSim.jbasis, devSim.jbasis, 2, 2);
         } else {
@@ -360,7 +370,7 @@ __global__ void getOEI_kernel() {
             //printf(" tid: %d II JJ ii jj iii jjj %d  %d  %d  %d  %d  %d \n", (int) i, II, JJ, ii, jj, iii, jjj);
 
             // compute coulomb attraction for the selected shell pair.
-            iclass_oei(iii, jjj, ii, jj, iatom, totalatom, devSim.YVerticalTemp + offset,
+            iclass_oei(iii, jjj, ii, jj, idx, iatom, totalatom, devSim.YVerticalTemp + offset,
                     devSim.store + offset, devSim.store2 + offset);
 #if defined(MPIV_GPU)
         }

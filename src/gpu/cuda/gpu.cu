@@ -653,6 +653,28 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.pairY = NULL;
     gpu->gpu_sim.pairPrimOff = NULL;
     gpu->gpu_sim.pairPrim = NULL;
+    gpu->gpu_cutoff->pairAB = NULL;
+    gpu->gpu_sim.pairAB = NULL;
+    gpu->gpu_cutoff->pairPx = NULL;
+    gpu->gpu_sim.pairPx = NULL;
+    gpu->gpu_cutoff->pairPy = NULL;
+    gpu->gpu_sim.pairPy = NULL;
+    gpu->gpu_cutoff->pairPz = NULL;
+    gpu->gpu_sim.pairPz = NULL;
+    gpu->gpu_cutoff->pairX = NULL;
+    gpu->gpu_sim.pairX = NULL;
+    gpu->gpu_cutoff->oeiAB = NULL;
+    gpu->gpu_sim.oeiAB = NULL;
+    gpu->gpu_cutoff->oeiPx = NULL;
+    gpu->gpu_sim.oeiPx = NULL;
+    gpu->gpu_cutoff->oeiPy = NULL;
+    gpu->gpu_sim.oeiPy = NULL;
+    gpu->gpu_cutoff->oeiPz = NULL;
+    gpu->gpu_sim.oeiPz = NULL;
+    gpu->gpu_cutoff->oeiX = NULL;
+    gpu->gpu_sim.oeiX = NULL;
+    gpu->gpu_cutoff->oeiPrimOff = NULL;
+    gpu->gpu_sim.oeiPrimOff = NULL;
     gpu->gpu_cutoff->patFRowPtr = NULL;
     gpu->gpu_cutoff->patFCol = NULL;
     gpu->gpu_cutoff->patFBlk = NULL;
@@ -988,6 +1010,57 @@ extern "C" void gpu_set_cfmm_(int* on)
 {
     gpu->gpu_sim.cfmm_on = (*on != 0 && gpu->gpu_sim.cfmm_near != NULL) ? 1 : 0;
     *on = gpu->gpu_sim.cfmm_on;
+}
+
+
+//-----------------------------------------------
+//  GPUPAIRCUT step 5: the per-primitive-pair values of one shell pair (I, J)
+//  with angular momenta (angI, angJ), in the order JJJ*kprim(I) + III, with
+//  the same expressions as the dense tables of gpu_upload_basis_ (expoSum,
+//  weightedCenterX/Y/Z, Xcoeff) and gpu_upload_oei_ (Xcoeff_oei), so the
+//  kernels read the same numbers. oei selects the Xcoeff_oei prefactor.
+//-----------------------------------------------
+static void pair_prim_values(int I, int J, int angI, int angJ, bool oei,
+        QUICKDouble* AB, QUICKDouble* Px, QUICKDouble* Py, QUICKDouble* Pz, QUICKDouble* Xv)
+{
+    const int kAtomI = gpu->gpu_basis->katom->_hostData[I];
+    const int kAtomJ = gpu->gpu_basis->katom->_hostData[J];
+    const int KsumtypeI = gpu->gpu_basis->Ksumtype->_hostData[I];
+    const int KsumtypeJ = gpu->gpu_basis->Ksumtype->_hostData[J];
+    const int nI = gpu->gpu_basis->kprim->_hostData[I];
+    const int nJ = gpu->gpu_basis->kprim->_hostData[J];
+    QUICKDouble DIJ = 0.0;
+    for (int k = 0; k < 3; k++) {
+        DIJ += SQR(LOC2(gpu->xyz->_hostData, k, kAtomI - 1, 3, gpu->natom)
+                - LOC2(gpu->xyz->_hostData, k, kAtomJ - 1, 3, gpu->natom));
+    }
+    for (int jj = 0; jj < nJ; jj++) {
+        for (int ii = 0; ii < nI; ii++) {
+            const int o = jj * nI + ii;
+            QUICKDouble II = LOC2(gpu->gpu_basis->gcexpo->_hostData, ii, KsumtypeI - 1, MAXPRIM, gpu->nbasis);
+            QUICKDouble JJ = LOC2(gpu->gpu_basis->gcexpo->_hostData, jj, KsumtypeJ - 1, MAXPRIM, gpu->nbasis);
+            AB[o] = II + JJ;
+            Px[o] = (LOC2(gpu->xyz->_hostData, 0, kAtomI-1, 3, gpu->natom) * II + LOC2(gpu->xyz->_hostData, 0, kAtomJ-1, 3, gpu->natom)*JJ)/(II+JJ);
+            Py[o] = (LOC2(gpu->xyz->_hostData, 1, kAtomI-1, 3, gpu->natom) * II + LOC2(gpu->xyz->_hostData, 1, kAtomJ-1, 3, gpu->natom)*JJ)/(II+JJ);
+            Pz[o] = (LOC2(gpu->xyz->_hostData, 2, kAtomI-1, 3, gpu->natom) * II + LOC2(gpu->xyz->_hostData, 2, kAtomJ-1, 3, gpu->natom)*JJ)/(II+JJ);
+            if (oei) {
+                QUICKDouble X = 2.0 * PI_TO_3HALF * sqrt((II + JJ) / PI)
+                    * pow((II + JJ), -1.5) * exp((-II * JJ * DIJ) / (II + JJ));
+                Xv[o] = X * LOC2(gpu->gpu_basis->gccoeff->_hostData, ii, KsumtypeI + angI - 1, MAXPRIM, gpu->nbasis)
+                    * LOC2(gpu->gpu_basis->gccoeff->_hostData, jj, KsumtypeJ + angJ - 1, MAXPRIM, gpu->nbasis);
+            } else {
+                QUICKDouble X = exp(-II*JJ/(II+JJ)*DIJ)/(II+JJ);
+                Xv[o] = X0 * X * LOC2(gpu->gpu_basis->gccoeff->_hostData, ii, KsumtypeI+angI-1, MAXPRIM, gpu->nbasis)
+                    * LOC2(gpu->gpu_basis->gccoeff->_hostData, jj, KsumtypeJ+angJ-1, MAXPRIM, gpu->nbasis);
+            }
+        }
+    }
+}
+
+// one buffer of n doubles, filled on the host, uploaded; its device pointer
+static gpu_buffer_type<QUICKDouble>* new_prim_buffer(QUICKULL n)
+{
+    return new gpu_buffer_type<QUICKDouble>((unsigned int) (n > 0 ? n : 1));
 }
 
 
@@ -1644,6 +1717,32 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                 }
             }
         }
+        // step 5: exponent sums, weighted centres and Xcoeff per primitive pair
+        // of each listed pair (the dense tables are not built with GPUPAIRCUT)
+        gpu->gpu_cutoff->pairAB = new_prim_buffer(nprimpair);
+        gpu->gpu_cutoff->pairPx = new_prim_buffer(nprimpair);
+        gpu->gpu_cutoff->pairPy = new_prim_buffer(nprimpair);
+        gpu->gpu_cutoff->pairPz = new_prim_buffer(nprimpair);
+        gpu->gpu_cutoff->pairX  = new_prim_buffer(nprimpair);
+        for (unsigned int ip = 0; ip < npair; ip++) {
+            const QUICKULL off = gpu->gpu_cutoff->pairPrimOff->_hostData[ip];
+            pair_prim_values(sQ[listed->_hostData[ip].x], sQ[listed->_hostData[ip].y],
+                    gpu->gpu_basis->sorted_Qnumber->_hostData[listed->_hostData[ip].x],
+                    gpu->gpu_basis->sorted_Qnumber->_hostData[listed->_hostData[ip].y], false,
+                    gpu->gpu_cutoff->pairAB->_hostData + off, gpu->gpu_cutoff->pairPx->_hostData + off,
+                    gpu->gpu_cutoff->pairPy->_hostData + off, gpu->gpu_cutoff->pairPz->_hostData + off,
+                    gpu->gpu_cutoff->pairX->_hostData + off);
+        }
+        gpu->gpu_cutoff->pairAB->Upload();
+        gpu->gpu_cutoff->pairPx->Upload();
+        gpu->gpu_cutoff->pairPy->Upload();
+        gpu->gpu_cutoff->pairPz->Upload();
+        gpu->gpu_cutoff->pairX->Upload();
+        gpu->gpu_sim.pairAB = gpu->gpu_cutoff->pairAB->_devData;
+        gpu->gpu_sim.pairPx = gpu->gpu_cutoff->pairPx->_devData;
+        gpu->gpu_sim.pairPy = gpu->gpu_cutoff->pairPy->_devData;
+        gpu->gpu_sim.pairPz = gpu->gpu_cutoff->pairPz->_devData;
+        gpu->gpu_sim.pairX  = gpu->gpu_cutoff->pairX->_devData;
         gpu->gpu_cutoff->pairY->Upload();
         gpu->gpu_cutoff->pairPrimOff->Upload();
         gpu->gpu_cutoff->pairPrim->Upload();
@@ -2181,6 +2280,49 @@ extern "C" void gpu_upload_oei_(int* nextatom, QUICKDouble* extxyz, QUICKDouble*
     if (screenOEI) {
         gpu->gpu_cutoff->sorted_OEICutoffIJ = new gpu_buffer_type<int2>(a > 0 ? a : 1u);
         if (a > 0) memcpy(gpu->gpu_cutoff->sorted_OEICutoffIJ->_hostData, oeiHost.data(), sizeof(int2) * a);
+        // step 5: exponent sums, weighted centres and Xcoeff_oei per primitive
+        // pair of each kept pair (no dense tables with GPUPAIRCUT)
+        gpu->gpu_cutoff->oeiPrimOff = new gpu_buffer_type<QUICKULL>(a + 1u);
+        QUICKULL nprim_oei = 0;
+        for (unsigned int ip = 0; ip < a; ip++) {
+            const int I = gpu->gpu_basis->sorted_Q->_hostData[oeiHost[ip].x];
+            const int J = gpu->gpu_basis->sorted_Q->_hostData[oeiHost[ip].y];
+            gpu->gpu_cutoff->oeiPrimOff->_hostData[ip] = nprim_oei;
+            nprim_oei += (QUICKULL) gpu->gpu_basis->kprim->_hostData[I] * (QUICKULL) gpu->gpu_basis->kprim->_hostData[J];
+        }
+        gpu->gpu_cutoff->oeiPrimOff->_hostData[a] = nprim_oei;
+        if (nprim_oei > (QUICKULL) 0xFFFFFFFFu) {
+            fprintf(stderr, "GPUPAIRCUT: %llu one-electron primitive pairs exceed the buffer size limit\n",
+                    (unsigned long long) nprim_oei);
+            exit(1);
+        }
+        gpu->gpu_cutoff->oeiAB = new_prim_buffer(nprim_oei);
+        gpu->gpu_cutoff->oeiPx = new_prim_buffer(nprim_oei);
+        gpu->gpu_cutoff->oeiPy = new_prim_buffer(nprim_oei);
+        gpu->gpu_cutoff->oeiPz = new_prim_buffer(nprim_oei);
+        gpu->gpu_cutoff->oeiX  = new_prim_buffer(nprim_oei);
+        for (unsigned int ip = 0; ip < a; ip++) {
+            const QUICKULL off = gpu->gpu_cutoff->oeiPrimOff->_hostData[ip];
+            pair_prim_values(gpu->gpu_basis->sorted_Q->_hostData[oeiHost[ip].x],
+                    gpu->gpu_basis->sorted_Q->_hostData[oeiHost[ip].y],
+                    gpu->gpu_basis->sorted_Qnumber->_hostData[oeiHost[ip].x],
+                    gpu->gpu_basis->sorted_Qnumber->_hostData[oeiHost[ip].y], true,
+                    gpu->gpu_cutoff->oeiAB->_hostData + off, gpu->gpu_cutoff->oeiPx->_hostData + off,
+                    gpu->gpu_cutoff->oeiPy->_hostData + off, gpu->gpu_cutoff->oeiPz->_hostData + off,
+                    gpu->gpu_cutoff->oeiX->_hostData + off);
+        }
+        gpu->gpu_cutoff->oeiPrimOff->Upload();
+        gpu->gpu_cutoff->oeiAB->Upload();
+        gpu->gpu_cutoff->oeiPx->Upload();
+        gpu->gpu_cutoff->oeiPy->Upload();
+        gpu->gpu_cutoff->oeiPz->Upload();
+        gpu->gpu_cutoff->oeiX->Upload();
+        gpu->gpu_sim.oeiPrimOff = gpu->gpu_cutoff->oeiPrimOff->_devData;
+        gpu->gpu_sim.oeiAB = gpu->gpu_cutoff->oeiAB->_devData;
+        gpu->gpu_sim.oeiPx = gpu->gpu_cutoff->oeiPx->_devData;
+        gpu->gpu_sim.oeiPy = gpu->gpu_cutoff->oeiPy->_devData;
+        gpu->gpu_sim.oeiPz = gpu->gpu_cutoff->oeiPz->_devData;
+        gpu->gpu_sim.oeiX  = gpu->gpu_cutoff->oeiX->_devData;
     }
     gpu->gpu_cutoff->sorted_OEICutoffIJ->Upload();
     gpu->gpu_sim.sorted_OEICutoffIJ = gpu->gpu_cutoff->sorted_OEICutoffIJ->_devData;
@@ -3572,6 +3714,28 @@ extern "C" void gpu_cleanup_()
     SAFE_DELETE(gpu->gpu_cutoff->pairY);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->pairAB);
+    gpu->gpu_sim.pairAB = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPx);
+    gpu->gpu_sim.pairPx = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPy);
+    gpu->gpu_sim.pairPy = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPz);
+    gpu->gpu_sim.pairPz = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairX);
+    gpu->gpu_sim.pairX = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiAB);
+    gpu->gpu_sim.oeiAB = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPx);
+    gpu->gpu_sim.oeiPx = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPy);
+    gpu->gpu_sim.oeiPy = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPz);
+    gpu->gpu_sim.oeiPz = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiX);
+    gpu->gpu_sim.oeiX = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPrimOff);
+    gpu->gpu_sim.oeiPrimOff = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
@@ -3648,6 +3812,28 @@ extern "C" void gpu_cleanup_fragment_()
     SAFE_DELETE(gpu->gpu_cutoff->pairY);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->pairAB);
+    gpu->gpu_sim.pairAB = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPx);
+    gpu->gpu_sim.pairPx = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPy);
+    gpu->gpu_sim.pairPy = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPz);
+    gpu->gpu_sim.pairPz = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairX);
+    gpu->gpu_sim.pairX = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiAB);
+    gpu->gpu_sim.oeiAB = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPx);
+    gpu->gpu_sim.oeiPx = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPy);
+    gpu->gpu_sim.oeiPy = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPz);
+    gpu->gpu_sim.oeiPz = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiX);
+    gpu->gpu_sim.oeiX = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPrimOff);
+    gpu->gpu_sim.oeiPrimOff = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
@@ -3916,6 +4102,28 @@ extern "C" void gpu_addint_(QUICKDouble* o, int* intindex, char* intFileName)
     SAFE_DELETE(gpu->gpu_cutoff->pairY);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->pairAB);
+    gpu->gpu_sim.pairAB = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPx);
+    gpu->gpu_sim.pairPx = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPy);
+    gpu->gpu_sim.pairPy = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPz);
+    gpu->gpu_sim.pairPz = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairX);
+    gpu->gpu_sim.pairX = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiAB);
+    gpu->gpu_sim.oeiAB = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPx);
+    gpu->gpu_sim.oeiPx = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPy);
+    gpu->gpu_sim.oeiPy = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPz);
+    gpu->gpu_sim.oeiPz = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiX);
+    gpu->gpu_sim.oeiX = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->oeiPrimOff);
+    gpu->gpu_sim.oeiPrimOff = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);

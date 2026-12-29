@@ -303,7 +303,11 @@
 
 #if defined(GPU) || defined(MPIV_GPU)
     if (.not.quick_method%opt) then
-      gpuOnTheFly = gpu_eri_onthefly()
+      ! GPUPAIRCUT: decided before the basis upload, since it also leaves out the
+      ! dense primitive-pair tables there (the GPUONTHEFLY switch); the kernels
+      ! then read the per-pair values built with the pair list (step 5)
+      gpuPairCut = gpu_pair_cutoffs()
+      gpuOnTheFly = gpu_eri_onthefly() .or. gpuPairCut
       call gpu_upload_onthefly(gpuOnTheFly)
       call gpu_upload_basis(nshell, nprim, jshell, jbasis, maxcontract, &
         ncontract, itype, aexp, dcoeff, &
@@ -314,7 +318,6 @@
         quick_basis%Qnumber, quick_basis%Qstart, quick_basis%Qfinal, quick_basis%Qsbasis, quick_basis%Qfbasis, &
         quick_basis%gccoeff, quick_basis%cons, quick_basis%gcexpo, quick_basis%KLMN)
       ! GPUPAIRCUT: per-pair cutoffs on the GPU instead of the dense tables
-      gpuPairCut = gpu_pair_cutoffs()
       call gpu_upload_paircut(gpuPairCut)
       call gpu_upload_cutoff_matrix(Ycutoff, cutPrim)
       ! GPUPAIRCUT, DnC RHF energies: density maxima and subsystem connectivity

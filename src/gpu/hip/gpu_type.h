@@ -97,6 +97,22 @@ struct gpu_cutoff_type {
     gpu_buffer_type<int> *patShellFirst;
     gpu_buffer_type<int> *patShellCount;
     gpu_buffer_type<QUICKDouble> *patDval;
+    // GPUPAIRCUT (step 5): per primitive pair of each listed two-electron pair
+    // (offsets pairPrimOff) and of each one-electron pair (offsets oeiPrimOff):
+    // exponent sum, weighted centre and Xcoeff (resp. Xcoeff_oei) for the
+    // pair's own angular momenta -- the dense prim_total^2 / (2 jbasis)^2
+    // tables are not built then. NULL otherwise.
+    gpu_buffer_type<QUICKDouble> *pairAB;
+    gpu_buffer_type<QUICKDouble> *pairPx;
+    gpu_buffer_type<QUICKDouble> *pairPy;
+    gpu_buffer_type<QUICKDouble> *pairPz;
+    gpu_buffer_type<QUICKDouble> *pairX;
+    gpu_buffer_type<QUICKULL> *oeiPrimOff;
+    gpu_buffer_type<QUICKDouble> *oeiAB;
+    gpu_buffer_type<QUICKDouble> *oeiPx;
+    gpu_buffer_type<QUICKDouble> *oeiPy;
+    gpu_buffer_type<QUICKDouble> *oeiPz;
+    gpu_buffer_type<QUICKDouble> *oeiX;
 
     // Cutoff criteria
     QUICKDouble integralCutoff;
@@ -375,6 +391,20 @@ struct gpu_simulation_type {
     int *patShellFirst;
     int *patShellCount;
     QUICKDouble *patDval;
+    // GPUPAIRCUT step 5 (NULL otherwise): value of primitive pair (III of shell I,
+    // JJJ of shell J) of listed pair a at pairPrimOff[a] + JJJ*kprim(I) + III,
+    // of one-electron pair idx at oeiPrimOff[idx] + JJJ*kprim(I) + III
+    QUICKDouble *pairAB;
+    QUICKDouble *pairPx;
+    QUICKDouble *pairPy;
+    QUICKDouble *pairPz;
+    QUICKDouble *pairX;
+    QUICKULL *oeiPrimOff;
+    QUICKDouble *oeiAB;
+    QUICKDouble *oeiPx;
+    QUICKDouble *oeiPy;
+    QUICKDouble *oeiPz;
+    QUICKDouble *oeiX;
     // Always NULL on HIP for now: gpu_get2e_subs.h (shared with CUDA) checks
     // this to gate DnC fragment-connectivity screening, which is CUDA-only
     // so far -- see gpu_upload_dcconnect_ in cuda/gpu.cu. Kept NULL here so
