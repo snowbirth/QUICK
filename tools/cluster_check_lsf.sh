@@ -188,6 +188,8 @@ case $KIND in
       QUICK_GPUPAIRCUT=1 ./runtest $RT --full > "$TOP/check-$TAG.paircut.runtest.log" 2>&1
       log "regression suite with QUICK_GPUPAIRCUT=1 (per-pair GPU cutoffs for DnC HF energies):"
       grep -A9 "Test Summary" "$TOP/check-$TAG.paircut.runtest.log" >> "$SUM" || log "  (no summary - see check-$TAG.paircut.runtest.log)"
+      log "  test outputs saying GPUPAIRCUT ACTIVE: $(grep -rl 'GPUPAIRCUT ACTIVE' "$I/test/runs" 2>/dev/null | wc -l)" \
+          "(with DnC-pattern screening: $(grep -rl 'GPUPAIRCUT ACTIVE.*DnC-pattern' "$I/test/runs" 2>/dev/null | wc -l))"
     fi ;;
 esac
 
@@ -230,7 +232,7 @@ log "smoke test (gly6 DnC, reference $REF):"
 for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc paircutd paircutck; do
   log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
       "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)" \
-      "  GPUPAIRCUT line: $(grep -c 'GPU PAIR CUTOFFS' $n.out)"
+      "  GPUPAIRCUT line: $(grep -c 'GPU PAIR CUTOFFS' $n.out)  active: $(grep -c 'GPUPAIRCUT ACTIVE' $n.out)"
 done
 log "  cfmmst, last cycle: $(grep '^ CFMM: exact quartets' cfmmst.out | tail -1 | sed 's/, max |P|.*//')"
 log "  paircut: $(grep -m1 'DnC PAIR SCREENING' paircut.out)"

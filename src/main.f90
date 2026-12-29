@@ -329,6 +329,10 @@
         if (gpuPattern .and. master) call scr_report(iOutFile)
       endif
       if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. .not. gpuPattern) call gpu_upload_dcconnect(DCConnect)
+      ! said once at setup (outside the energy block the test suite compares),
+      ! also when switched on by QUICK_GPUPAIRCUT=1 rather than the keyword
+      if (gpuPairCut .and. master) write(iOutFile,'(" GPUPAIRCUT ACTIVE: per-pair Schwarz and primitive cutoffs",a)') &
+           trim(merge(", DnC-pattern density screening   ", " (dense density tables)           ", gpuPattern))
       call gpu_upload_oei(quick_molspec%nExtAtom, quick_molspec%extxyz, quick_molspec%extchg, ierr)
     endif
 #endif
