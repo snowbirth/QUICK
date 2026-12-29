@@ -655,6 +655,18 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.pairY = NULL;
     gpu->gpu_sim.pairPrimOff = NULL;
     gpu->gpu_sim.pairPrim = NULL;
+    gpu->gpu_cutoff->patFRowPtr = NULL;
+    gpu->gpu_cutoff->patFCol = NULL;
+    gpu->gpu_cutoff->patFBlk = NULL;
+    gpu->gpu_cutoff->patShellFirst = NULL;
+    gpu->gpu_cutoff->patShellCount = NULL;
+    gpu->gpu_cutoff->patDval = NULL;
+    gpu->gpu_sim.patFRowPtr = NULL;
+    gpu->gpu_sim.patFCol = NULL;
+    gpu->gpu_sim.patFBlk = NULL;
+    gpu->gpu_sim.patShellFirst = NULL;
+    gpu->gpu_sim.patShellCount = NULL;
+    gpu->gpu_sim.patDval = NULL;
     gpu->gpu_sim.dcConnect = NULL; // CUDA-only for now; see gpu_type.h's dcConnect comment
     gpu->gpu_cutoff->integralCutoff = 0.0;
     gpu->gpu_cutoff->coreIntegralCutoff = 0.0;
@@ -814,26 +826,36 @@ extern "C" void gpu_upload_xyz_(QUICKDouble* atom_xyz)
     PRINTDEBUG("BEGIN TO UPLOAD COORDINATES");
 //    gpu->gpu_basis->xyz = new gpu_buffer_type<QUICKDouble>(atom_xyz, 3, gpu->natom);
 //    gpu->gpu_basis->xyz->Upload( );
-    gpu->gpu_calculated->distance = new gpu_buffer_type<QUICKDouble>(gpu->natom, gpu->natom);
     gpu->xyz = new gpu_buffer_type<QUICKDouble>(atom_xyz, 3, gpu->natom);
-
-    for (int i = 0; i < gpu->natom; i++) {
-        for (int j = 0; j < gpu->natom; j++) {
-            QUICKDouble distance = 0.0;
-            for (int k = 0; k < 3; k++) {
-                distance += SQR(LOC2(gpu->xyz->_hostData, k, i, 3, gpu->natom)
-                        - LOC2(gpu->xyz->_hostData, k, j, 3, gpu->natom));
-            }
-
-            LOC2(gpu->gpu_calculated->distance->_hostData, i, j, gpu->natom, gpu->natom) = sqrt(distance);
-        }
-    }
-
     gpu->xyz->Upload( );
-    gpu->gpu_calculated->distance->Upload( );
-
     gpu->gpu_sim.xyz = gpu->xyz->_devData;
-    gpu->gpu_sim.distance = gpu->gpu_calculated->distance->_devData;
+
+    // The natom x natom atom distance matrix is read only by the DFT
+    // exchange-correlation code (gpu_getxc.cu), so HF jobs do not build it
+    // (natom^2 doubles on the host and the GPU: 1.3 GB at 12,635 atoms,
+    // 80 GB at 100k). The method is uploaded before the coordinates at every
+    // call site (upload(quick_method) in main.f90, mfcc_fragment_scf.f90,
+    // quick_api_module.f90).
+    gpu->gpu_calculated->distance = NULL;
+    gpu->gpu_sim.distance = NULL;
+    if (gpu->gpu_sim.method != HF) {
+        gpu->gpu_calculated->distance = new gpu_buffer_type<QUICKDouble>(gpu->natom, gpu->natom);
+
+        for (int i = 0; i < gpu->natom; i++) {
+            for (int j = 0; j < gpu->natom; j++) {
+                QUICKDouble distance = 0.0;
+                for (int k = 0; k < 3; k++) {
+                    distance += SQR(LOC2(gpu->xyz->_hostData, k, i, 3, gpu->natom)
+                            - LOC2(gpu->xyz->_hostData, k, j, 3, gpu->natom));
+                }
+
+                LOC2(gpu->gpu_calculated->distance->_hostData, i, j, gpu->natom, gpu->natom) = sqrt(distance);
+            }
+        }
+
+        gpu->gpu_calculated->distance->Upload( );
+        gpu->gpu_sim.distance = gpu->gpu_calculated->distance->_devData;
+    }
 
 #if defined(DEBUG)
     GPU_TIMER_STOP();
@@ -1565,6 +1587,20 @@ extern "C" void gpu_upload_dcconnect_(int* dcConnect)
 //  no-op stub; the shared expoSum/weightedCenterX/Y/Z table stays always
 //  allocated on HIP regardless, so the value is simply ignored.
 //-----------------------------------------------
+// GPUPAIRCUT is CUDA-only for now: HIP declines the DnC patterns (accepted
+// = 0), so the caller keeps the dense cutMatrix and dcConnect
+extern "C" void gpu_upload_dnc_pattern_(int* natom, int* rowptr, int* nF, int* col, long long* blk,
+        int* shs, int* shf, long long* nval, int* accepted)
+{
+    (void) natom; (void) rowptr; (void) nF; (void) col; (void) blk; (void) shs; (void) shf; (void) nval;
+    *accepted = 0;
+}
+
+extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
+{
+    (void) dval; (void) n;
+}
+
 // GPUPAIRCUT is CUDA-only for now: HIP keeps the dense YCutoff/cutPrim
 extern "C" void gpu_upload_paircut_(bool* pairCut)
 {

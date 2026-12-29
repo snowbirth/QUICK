@@ -440,6 +440,27 @@ contains
    end function gpu_pair_cutoffs
 
 
+   ! With gpu_pair_cutoffs on: also the density maxima and the subsystem
+   ! connectivity from the DnC patterns on the GPU (quick_dnc_screen_module's
+   ! scr_gpu_pattern_upload), instead of the dense nshell^2 cutmatrix and
+   ! dcconnect. Closed shell only (the open-shell operator keeps the dense
+   ! tables). QUICK_GPUPAIRCUT_DENSEP=1 keeps the dense tables, for timing
+   ! comparisons.
+   logical function gpu_pair_patterns()
+      use quick_method_module, only: quick_method
+      implicit none
+      integer :: stat, v
+      character(len=8) :: sval
+
+      gpu_pair_patterns = gpu_pair_cutoffs() .and. (.not. quick_method%UNRST)
+      call get_environment_variable('QUICK_GPUPAIRCUT_DENSEP', sval, status=stat)
+      if (stat == 0) then
+         read(sval, *, iostat=stat) v
+         if (stat == 0 .and. v /= 0) gpu_pair_patterns = .false.
+      endif
+   end function gpu_pair_patterns
+
+
    ! On-the-fly equivalents of Apri/Ppri and Xcoeff, used in place of the
    ! dense jbasis^2 table lookups -- inside cshell/oshell and
    ! iclass_cshell/iclass_oshell (src/modules/include/eri.fh), and inside

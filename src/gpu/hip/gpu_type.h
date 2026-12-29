@@ -86,6 +86,17 @@ struct gpu_cutoff_type {
     gpu_buffer_type<QUICKDouble> *pairY;
     gpu_buffer_type<QUICKULL> *pairPrimOff;
     gpu_buffer_type<QUICKDouble> *pairPrim;
+    // GPUPAIRCUT, DnC RHF energies: the Fock pattern (patF) per atom with,
+    // per entry, the offset of its density-pattern block in patDval (-1 if
+    // not on patP), and the max |P| per shell pair on patP (patDval,
+    // refreshed every cycle) -- instead of the dense nshell^2 cutMatrix
+    // and dcConnect. NULL otherwise.
+    gpu_buffer_type<int> *patFRowPtr;
+    gpu_buffer_type<int> *patFCol;
+    gpu_buffer_type<long long> *patFBlk;
+    gpu_buffer_type<int> *patShellFirst;
+    gpu_buffer_type<int> *patShellCount;
+    gpu_buffer_type<QUICKDouble> *patDval;
 
     // Cutoff criteria
     QUICKDouble integralCutoff;
@@ -354,6 +365,16 @@ struct gpu_simulation_type {
     QUICKDouble *pairY;
     QUICKULL *pairPrimOff;
     QUICKDouble *pairPrim;
+    // GPUPAIRCUT with the DnC patterns (NULL otherwise; see dnc_pattern_pf):
+    // row A of patF = patFCol[patFRowPtr[A] .. patFRowPtr[A+1]-1] (atoms,
+    // 0-based, ascending); max |P| of shells X on A, Y on C (patF entry k)
+    // = patDval[patFBlk[k] + (Y-patShellFirst[C])*patShellCount[A] + X-patShellFirst[A]]
+    int *patFRowPtr;
+    int *patFCol;
+    long long *patFBlk;
+    int *patShellFirst;
+    int *patShellCount;
+    QUICKDouble *patDval;
     // Always NULL on HIP for now: gpu_get2e_subs.h (shared with CUDA) checks
     // this to gate DnC fragment-connectivity screening, which is CUDA-only
     // so far -- see gpu_upload_dcconnect_ in cuda/gpu.cu. Kept NULL here so

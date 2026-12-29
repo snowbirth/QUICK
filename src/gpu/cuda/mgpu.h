@@ -162,7 +162,8 @@ void mgpu_oei_greedy_distribute() {
     // the full unscreened Qshell^2 square, so it is the larger of the two by a
     // wide margin on any real system. size_t because mpi_comm_size * nitems is
     // a byte count below and overflows int for large basis sets.
-    const size_t nitems = (size_t) gpu->gpu_basis->Qshell * (size_t) gpu->gpu_basis->Qshell;
+    // the length of the pair list: Qshell^2, or the screened pairs with GPUPAIRCUT
+    const size_t nitems = (size_t) gpu->gpu_sim.Qshell_OEI;
 
     // Array to store total number of items each core would have
     int tot_pcore[gpu->mpi_comm_size];

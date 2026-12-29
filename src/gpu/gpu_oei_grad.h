@@ -388,7 +388,8 @@ __global__ void get_oei_grad_kernel() {
     // the number of (shell pair, atom) work items passes the range of a 32 bit
     // unsigned well before a protein-sized system, so the product and the index
     // arithmetic derived from it are computed in 64 bit.
-    const QUICKULL npair = (QUICKULL) jshell * (QUICKULL) jshell;
+    // the length of the pair list (all Qshell^2 pairs, or the screened ones with GPUPAIRCUT)
+    const QUICKULL npair = (QUICKULL) devSim.Qshell_OEI;
 
     for (QUICKULL i = offset; i < npair * (QUICKULL) totalatom; i += totalThreads) {
         // use the global index to obtain shell pair. Note that here we obtain a couple of indices that helps us to obtain

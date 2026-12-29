@@ -334,7 +334,8 @@ __global__ void getOEI_kernel() {
     // (see gpu_get2e_subs.h); this one did not. The index arithmetic below has
     // to be widened too, or i / (jshell * jshell) truncates once i passes the
     // range of int, which it now does.
-    const QUICKULL npair = (QUICKULL) jshell * (QUICKULL) jshell;
+    // the length of the pair list (all Qshell^2 pairs, or the screened ones with GPUPAIRCUT)
+    const QUICKULL npair = (QUICKULL) devSim.Qshell_OEI;
 
     for (QUICKULL i = offset; i < npair * (QUICKULL) totalatom; i += totalThreads) {
         // use the global index to obtain shell pair. Note that here we obtain a couple of indices that helps us to obtain

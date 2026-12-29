@@ -217,15 +217,23 @@ case $KIND in
   cudampi) RUN="$MPI_LAUNCH quick.cuda.MPI" ;;
 esac
 for n in plain pairlist cfmm paircut cfmmpc; do $RUN $n.in > $n.log 2>&1; done
+# GPUPAIRCUT with the dense tables kept (A/B), and with the per-cycle check
+# of the pattern values against the dense cutmatrix
+cp paircut.in paircutd.in
+cp paircut.in paircutck.in
+QUICK_GPUPAIRCUT_DENSEP=1 $RUN paircutd.in > paircutd.log 2>&1
+QUICK_SCREEN_CHECK=1 $RUN paircutck.in > paircutck.log 2>&1
 QUICK_CFMM_OVERLAP=1 $RUN cfmmov.in > cfmmov.log 2>&1
 QUICK_CFMM_STATS=1 $RUN cfmmst.in > cfmmst.log 2>&1
 REF=$(grep 'TOTAL ENERGY' "$TOP/test/saved/ene_gly6_rhf_sto3g_divcon_atom.out" | awk '{print $NF}')
 log "smoke test (gly6 DnC, reference $REF):"
-for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc; do
+for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc paircutd paircutck; do
   log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
       "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)" \
       "  GPUPAIRCUT line: $(grep -c 'GPU PAIR CUTOFFS' $n.out)"
 done
 log "  cfmmst, last cycle: $(grep '^ CFMM: exact quartets' cfmmst.out | tail -1 | sed 's/, max |P|.*//')"
+log "  paircut: $(grep -m1 'DnC PAIR SCREENING' paircut.out)"
+log "  paircutck, largest of the per-cycle checks: $(grep 'PAIR SCREENING CHECK' paircutck.out | sed 's/.*= *\([0-9.E+-]*\).*/\1/' | sort -g | tail -1)  ($(grep -c 'PAIR SCREENING CHECK' paircutck.out) checks)"
 log "  cfmmst, last cycle: $(grep '^ CFMM STATS' cfmmst.out | tail -1 | sed 's/; exchange bound.*//')"
 log "done $(date)"

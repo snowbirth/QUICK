@@ -653,6 +653,18 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.pairY = NULL;
     gpu->gpu_sim.pairPrimOff = NULL;
     gpu->gpu_sim.pairPrim = NULL;
+    gpu->gpu_cutoff->patFRowPtr = NULL;
+    gpu->gpu_cutoff->patFCol = NULL;
+    gpu->gpu_cutoff->patFBlk = NULL;
+    gpu->gpu_cutoff->patShellFirst = NULL;
+    gpu->gpu_cutoff->patShellCount = NULL;
+    gpu->gpu_cutoff->patDval = NULL;
+    gpu->gpu_sim.patFRowPtr = NULL;
+    gpu->gpu_sim.patFCol = NULL;
+    gpu->gpu_sim.patFBlk = NULL;
+    gpu->gpu_sim.patShellFirst = NULL;
+    gpu->gpu_sim.patShellCount = NULL;
+    gpu->gpu_sim.patDval = NULL;
     gpu->gpu_cutoff->dcConnect = NULL;
     gpu->gpu_sim.dcConnect = NULL; // only non-NULL for DnC jobs; set by gpu_upload_dcconnect_
     gpu->gpu_cutoff->fragBasisCount = NULL;
@@ -673,6 +685,8 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.fragOCompactSize = 0;
     gpu->onTheFly = false; // only true for DnC jobs; set by gpu_upload_onthefly_
     gpu->pairCut = false;  // GPUPAIRCUT, one-shot; set by gpu_upload_paircut_
+    gpu->pairCutOEI = false; // GPUPAIRCUT for the next gpu_upload_oei_ (set by gpu_upload_cutoff_matrix_)
+    gpu->gpu_sim.oeiListCut = 0.0;
     gpu->gpu_cutoff->integralCutoff = 0.0;
     gpu->gpu_cutoff->coreIntegralCutoff = 0.0;
     gpu->gpu_cutoff->primLimit = 0.0;
@@ -831,26 +845,36 @@ extern "C" void gpu_upload_xyz_(QUICKDouble* atom_xyz)
     PRINTDEBUG("BEGIN TO UPLOAD COORDINATES");
 //    gpu->gpu_basis->xyz = new gpu_buffer_type<QUICKDouble>(atom_xyz, 3, gpu->natom);
 //    gpu->gpu_basis->xyz->Upload( );
-    gpu->gpu_calculated->distance = new gpu_buffer_type<QUICKDouble>(gpu->natom, gpu->natom);
     gpu->xyz = new gpu_buffer_type<QUICKDouble>(atom_xyz, 3, gpu->natom);
-
-    for (int i = 0; i < gpu->natom; i++) {
-        for (int j = 0; j < gpu->natom; j++) {
-            QUICKDouble distance = 0.0;
-            for (int k = 0; k < 3; k++) {
-                distance += SQR(LOC2(gpu->xyz->_hostData, k, i, 3, gpu->natom)
-                        - LOC2(gpu->xyz->_hostData, k, j, 3, gpu->natom));
-            }
-
-            LOC2(gpu->gpu_calculated->distance->_hostData, i, j, gpu->natom, gpu->natom) = sqrt(distance);
-        }
-    }
-
     gpu->xyz->Upload( );
-    gpu->gpu_calculated->distance->Upload( );
-
     gpu->gpu_sim.xyz = gpu->xyz->_devData;
-    gpu->gpu_sim.distance = gpu->gpu_calculated->distance->_devData;
+
+    // The natom x natom atom distance matrix is read only by the DFT
+    // exchange-correlation code (gpu_getxc.cu), so HF jobs do not build it
+    // (natom^2 doubles on the host and the GPU: 1.3 GB at 12,635 atoms,
+    // 80 GB at 100k). The method is uploaded before the coordinates at every
+    // call site (upload(quick_method) in main.f90, mfcc_fragment_scf.f90,
+    // quick_api_module.f90).
+    gpu->gpu_calculated->distance = NULL;
+    gpu->gpu_sim.distance = NULL;
+    if (gpu->gpu_sim.method != HF) {
+        gpu->gpu_calculated->distance = new gpu_buffer_type<QUICKDouble>(gpu->natom, gpu->natom);
+
+        for (int i = 0; i < gpu->natom; i++) {
+            for (int j = 0; j < gpu->natom; j++) {
+                QUICKDouble distance = 0.0;
+                for (int k = 0; k < 3; k++) {
+                    distance += SQR(LOC2(gpu->xyz->_hostData, k, i, 3, gpu->natom)
+                            - LOC2(gpu->xyz->_hostData, k, j, 3, gpu->natom));
+                }
+
+                LOC2(gpu->gpu_calculated->distance->_hostData, i, j, gpu->natom, gpu->natom) = sqrt(distance);
+            }
+        }
+
+        gpu->gpu_calculated->distance->Upload( );
+        gpu->gpu_sim.distance = gpu->gpu_calculated->distance->_devData;
+    }
 
 #if defined(DEBUG)
     GPU_TIMER_STOP();
@@ -897,9 +921,20 @@ extern "C" void gpu_upload_cutoff_(QUICKDouble* cutMatrix, QUICKDouble* integral
 
     gpu->gpu_cutoff->integralCutoff = *integralCutoff;
     gpu->gpu_cutoff->coreIntegralCutoff = *coreIntegralCutoff;
+    if (gpu->gpu_sim.oeiListCut > 0.0 && *coreIntegralCutoff < gpu->gpu_sim.oeiListCut) {
+        fprintf(stderr, "GPUPAIRCUT: coreIntegralCutoff %e is below the one-electron pair list threshold %e\n",
+                *coreIntegralCutoff, gpu->gpu_sim.oeiListCut);
+        exit(1);
+    }
     gpu->gpu_cutoff->primLimit = *primLimit;
     gpu->gpu_cutoff->DMCutoff = *DMCutoff;
 
+    // GPUPAIRCUT with the DnC patterns: the kernels read the density-pattern
+    // values (gpu_upload_pattern_dval_) instead of the dense cutMatrix
+    if (gpu->gpu_sim.patDval != NULL) {
+        gpu->gpu_cutoff->cutMatrix = NULL;
+        gpu->gpu_sim.cutMatrix = NULL;
+    } else {
     COMPACT_O_TRACE("gpu_upload_cutoff_: about to allocate cutMatrix");
     gpu->gpu_cutoff->cutMatrix = new gpu_buffer_type<QUICKDouble>(cutMatrix, gpu->nshell, gpu->nshell);
     gpu->gpu_cutoff->cutMatrix->Upload( );
@@ -907,6 +942,7 @@ extern "C" void gpu_upload_cutoff_(QUICKDouble* cutMatrix, QUICKDouble* integral
     COMPACT_O_TRACE("gpu_upload_cutoff_: cutMatrix uploaded");
 
     gpu->gpu_sim.cutMatrix = gpu->gpu_cutoff->cutMatrix->_devData;
+    }
     gpu->gpu_sim.integralCutoff = gpu->gpu_cutoff->integralCutoff;
     gpu->gpu_sim.coreIntegralCutoff = gpu->gpu_cutoff->coreIntegralCutoff;
     gpu->gpu_sim.primLimit = gpu->gpu_cutoff->primLimit;
@@ -968,6 +1004,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
     // get the per-pair values built after the sort
     const bool pairCut = gpu->pairCut;
     gpu->pairCut = false;
+    // the one-electron pair list (gpu_upload_oei_, called next) is screened too
+    gpu->pairCutOEI = pairCut;
     if (!pairCut) {
         gpu->gpu_cutoff->YCutoff = new gpu_buffer_type<QUICKDouble>(YCutoff, gpu->nshell, gpu->nshell);
         gpu->gpu_cutoff->cutPrim = new gpu_buffer_type<QUICKDouble>(cutPrim, gpu->jbasis, gpu->jbasis);
@@ -980,7 +1018,20 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
     }
 
     gpu->gpu_cutoff->sqrQshell = (gpu->gpu_basis->Qshell) * (gpu->gpu_basis->Qshell);
-    gpu->gpu_cutoff->sorted_YCutoffIJ = new gpu_buffer_type<int2>(gpu->gpu_cutoff->sqrQshell);
+    // the sort below writes through sYIJ: into a GPU buffer of Qshell^2 pairs
+    // as before, or with GPUPAIRCUT into host memory only (the GPU then gets
+    // just the listed pairs, after the sort), so the setup does not need
+    // Qshell^2 entries on the GPU either
+    std::vector<int2> sortHost;
+    int2* sYIJ;
+    if (pairCut) {
+        sortHost.resize((size_t) gpu->gpu_cutoff->sqrQshell);
+        sYIJ = sortHost.data();
+        gpu->gpu_cutoff->sorted_YCutoffIJ = NULL;
+    } else {
+        gpu->gpu_cutoff->sorted_YCutoffIJ = new gpu_buffer_type<int2>(gpu->gpu_cutoff->sqrQshell);
+        sYIJ = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData;
+    }
 
     int a = 0;
     bool flag = true;
@@ -1029,8 +1080,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                                     if (LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[i],
                                                 gpu->gpu_basis->sorted_Q->_hostData[j], gpu->nshell, gpu->nshell) > cut2
                                             && gpu->gpu_basis->sorted_Q->_hostData[i] <= gpu->gpu_basis->sorted_Q->_hostData[j]) {
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].x = i;
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].y = j;
+                                        sYIJ[a].x = i;
+                                        sYIJ[a].y = j;
                                         a++;
                                         b++;
                                     }
@@ -1043,26 +1094,26 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                         for (int i = 0; i < b - 1; i++) {
                             flag = true;
                             for (int j = 0; j < b - i - 1; j ++) {
-                                if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b].y]] <
-                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1 + a - b].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1 + a - b].y]])
+                                if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + a - b].x]]
+                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + a - b].y]] <
+                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + 1 + a - b].x]]
+                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + 1 + a - b].y]])
                                 {
-                                    temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b];
-                                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b]
-                                        = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b + 1];
-                                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b + 1] = temp;
+                                    temp = sYIJ[j + a - b];
+                                    sYIJ[j + a - b]
+                                        = sYIJ[j + a - b + 1];
+                                    sYIJ[j + a - b + 1] = temp;
                                     flag = false;
-                                } else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] ==
-                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].y]]) {
-                                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] <
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]]) {
-                                        temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b];
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + a - b]
-                                            = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1 + a - b];
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1 + a - b] = temp;
+                                } else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]]
+                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] ==
+                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].x]]
+                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].y]]) {
+                                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] <
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]]) {
+                                        temp = sYIJ[j + a - b];
+                                        sYIJ[j + a - b]
+                                            = sYIJ[j + 1 + a - b];
+                                        sYIJ[j + 1 + a - b] = temp;
                                         flag = false;
                                     }
                                 }
@@ -1117,8 +1168,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                                                     gpu->gpu_basis->sorted_Q->_hostData[j],
                                                     gpu->nshell, gpu->nshell) > cut1
                                                 && gpu->gpu_basis->sorted_Q->_hostData[i] <= gpu->gpu_basis->sorted_Q->_hostData[j]) {
-                                            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].x = i;
-                                            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].y = j;
+                                            sYIJ[a].x = i;
+                                            sYIJ[a].y = j;
                                             a++;
                                             b++;
                                         }
@@ -1134,21 +1185,21 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                             for (int i = 0; i < b - 1; i++) {
                                 flag = true;
                                 for (int j = 0; j < b - i - 1; j ++) {
-                                    if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x],
-                                                    gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y],
+                                    if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x],
+                                                    gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y],
                                                     gpu->nshell, gpu->nshell) <
-                                                LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x],
-                                                    gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y],
+                                                LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x],
+                                                    gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y],
                                                     gpu->nshell, gpu->nshell)))
                                         //&&
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].x] == q &&  \
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].y]== p &&  \
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].x] == q && \
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].y] == p )
+                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].x] == q &&  \
+                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].y]== p &&  \
+                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].x] == q && \
+                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].y] == p )
                                     {
-                                        temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b] = temp;
+                                        temp = sYIJ[j+a-b];
+                                        sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+                                        sYIJ[j + 1+a-b] = temp;
                                         flag = false;
                                     }
                                 }
@@ -1163,26 +1214,26 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                             for (int i = 0; i < b - 1; i ++) {
                                 flag = true;
                                 for (int j = 0; j < b - i - 1; j ++) {
-                                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] <
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y]])
+                                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] <
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]] *
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y]])
                                     {
-                                        temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b + 1];
-                                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b + 1] = temp;
+                                        temp = sYIJ[j+a-b];
+                                        sYIJ[j+a-b] = sYIJ[j+a-b + 1];
+                                        sYIJ[j+a-b + 1] = temp;
                                         flag = false;
                                     }
-                                    else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] ==
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].y]])
+                                    else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] ==
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].x]] *
+                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].y]])
                                     {
-                                        if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]]<
-                                                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]]) {
-                                            temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                                            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                                            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b] = temp;
+                                        if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]]<
+                                                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]]) {
+                                            temp = sYIJ[j+a-b];
+                                            sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+                                            sYIJ[j+1+a-b] = temp;
                                             flag = false;
                                         }
                                     }
@@ -1260,8 +1311,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
             if (gpu->gpu_basis->sorted_Qnumber->_hostData[i] == q && gpu->gpu_basis->sorted_Qnumber->_hostData[j] == p) {
             if (LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[i], gpu->gpu_basis->sorted_Q->_hostData[j], gpu->nshell, gpu->nshell) > 1E-12 &&
             gpu->gpu_basis->sorted_Q->_hostData[i] <= gpu->gpu_basis->sorted_Q->_hostData[j]) {
-            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].x = i;
-            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].y = j;
+            sYIJ[a].x = i;
+            sYIJ[a].y = j;
             a++;
             b++;
             }
@@ -1276,19 +1327,19 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
             flag = true;
             for (int j = 0; j < b - i - 1; j ++)
             {
-            if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x], \
-            gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y], gpu->nshell, gpu->nshell) < \
-            LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x], \
-            gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y], gpu->nshell, gpu->nshell)))
+            if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x], \
+            gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y], gpu->nshell, gpu->nshell) < \
+            LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x], \
+            gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y], gpu->nshell, gpu->nshell)))
             //&&
-            //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].x] == q &&  \
-            //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].y]== p &&  \
-            //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].x] == q && \
-            //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].y] == p )
+            //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].x] == q &&  \
+            //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].y]== p &&  \
+            //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].x] == q && \
+            //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].y] == p )
             {
-            temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b] = temp;
+            temp = sYIJ[j+a-b];
+            sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+            sYIJ[j + 1+a-b] = temp;
             flag = false;
             }
             }
@@ -1305,26 +1356,26 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                 flag = true;
                 for (int j = 0; j < b - i - 1; j ++)
                 {
-                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] *
-                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] <
-                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]] *
-                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y]])
+                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
+                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] <
+                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]] *
+                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y]])
                     {
-                        temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b + 1];
-                        gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b + 1] = temp;
+                        temp = sYIJ[j+a-b];
+                        sYIJ[j+a-b] = sYIJ[j+a-b + 1];
+                        sYIJ[j+a-b + 1] = temp;
                         flag = false;
                     }
-                    else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] *
-                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] ==
-                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].x]] *
-                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].y]])
+                    else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
+                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] ==
+                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].x]] *
+                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].y]])
                     {
-                        if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]]<
-                                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]]) {
-                            temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                            gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b] = temp;
+                        if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]]<
+                                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]]) {
+                            temp = sYIJ[j+a-b];
+                            sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+                            sYIJ[j + 1+a-b] = temp;
                             flag = false;
                         }
                     }
@@ -1349,8 +1400,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                 //if (gpu->gpu_basis->sorted_Qnumber->_hostData[i] == q && gpu->gpu_basis->sorted_Qnumber->_hostData[j] == p) {
                 if (LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[i], gpu->gpu_basis->sorted_Q->_hostData[j], gpu->nshell, gpu->nshell) > 1E-12 &&
                         gpu->gpu_basis->sorted_Q->_hostData[i] <= gpu->gpu_basis->sorted_Q->_hostData[j]) {
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].x = i;
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].y = j;
+                    sYIJ[a].x = i;
+                    sYIJ[a].y = j;
                     a++;
                     b++;
                 }
@@ -1364,19 +1415,19 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
             flag = true;
             for (int j = 0; j < b - i - 1; j ++)
             {
-                if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x], \
-                                gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y], gpu->nshell, gpu->nshell) < \
-                            LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x], \
-                                gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y], gpu->nshell, gpu->nshell)))
+                if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x], \
+                                gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y], gpu->nshell, gpu->nshell) < \
+                            LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x], \
+                                gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y], gpu->nshell, gpu->nshell)))
                     //&&
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].x] == q &&  \
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].y]== p &&  \
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].x] == q && \
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].y] == p )
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].x] == q &&  \
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].y]== p &&  \
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].x] == q && \
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].y] == p )
                 {
-                    temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b] = temp;
+                    temp = sYIJ[j+a-b];
+                    sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+                    sYIJ[j + 1+a-b] = temp;
                     flag = false;
                 }
             }
@@ -1406,8 +1457,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                             if (gpu->gpu_basis->sorted_Qnumber->_hostData[i] == q && gpu->gpu_basis->sorted_Qnumber->_hostData[j] == p) {
                                 if (LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[i], gpu->gpu_basis->sorted_Q->_hostData[j], gpu->nshell, gpu->nshell) > cut1 &&
                                         gpu->gpu_basis->sorted_Q->_hostData[i] <= gpu->gpu_basis->sorted_Q->_hostData[j]) {
-                                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].x = i;
-                                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].y = j;
+                                    sYIJ[a].x = i;
+                                    sYIJ[a].y = j;
                                     a++;
                                     b++;
                                 }
@@ -1423,19 +1474,19 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                     for (int i = 0; i < b - 1; i ++) {
                         flag = true;
                         for (int j = 0; j < b - i - 1; j ++) {
-                            if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x], \
-                                            gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y], gpu->nshell, gpu->nshell) < \
-                                        LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x], \
-                                            gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y], gpu->nshell, gpu->nshell)))
+                            if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x], \
+                                            gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y], gpu->nshell, gpu->nshell) < \
+                                        LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x], \
+                                            gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y], gpu->nshell, gpu->nshell)))
                                 //&&
-                                //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].x] == q &&  \
-                                //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].y]== p &&  \
-                                //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].x] == q && \
-                                //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].y] == p )
+                                //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].x] == q &&  \
+                                //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].y]== p &&  \
+                                //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].x] == q && \
+                                //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].y] == p )
                             {
-                                temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                                gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                                gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b] = temp;
+                                temp = sYIJ[j+a-b];
+                                sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+                                sYIJ[j + 1+a-b] = temp;
                                 flag = false;
                             }
                         }
@@ -1450,25 +1501,25 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                     for (int i = 0; i < b - 1; i ++) {
                         flag = true;
                         for (int j = 0; j < b - i - 1; j ++) {
-                            if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] *
-                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] <
-                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]] *
-                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y]])
+                            if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
+                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] <
+                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]] *
+                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y]])
                             {
-                                temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                                gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b + 1];
-                                gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b + 1] = temp;
+                                temp = sYIJ[j+a-b];
+                                sYIJ[j+a-b] = sYIJ[j+a-b + 1];
+                                sYIJ[j+a-b + 1] = temp;
                                 flag = false;
-                            } else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]] *
-                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y]] ==
-                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].x]] *
-                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b+1].y]]) {
-                                if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x]]<
-                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x]]) {
-                                    temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b]
-                                        = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b] = temp;
+                            } else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
+                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] ==
+                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].x]] *
+                                    gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].y]]) {
+                                if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]]<
+                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]]) {
+                                    temp = sYIJ[j+a-b];
+                                    sYIJ[j+a-b]
+                                        = sYIJ[j + 1+a-b];
+                                    sYIJ[j+1+a-b] = temp;
                                     flag = false;
                                 }
                             }
@@ -1491,8 +1542,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                 if (LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[i], gpu->gpu_basis->sorted_Q->_hostData[j], gpu->nshell, gpu->nshell) > cut2 &&
                         LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[i], gpu->gpu_basis->sorted_Q->_hostData[j], gpu->nshell, gpu->nshell) < cut1 &&
                         gpu->gpu_basis->sorted_Q->_hostData[i] <= gpu->gpu_basis->sorted_Q->_hostData[j]) {
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].x = i;
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[a].y = j;
+                    sYIJ[a].x = i;
+                    sYIJ[a].y = j;
                     a++;
                     b++;
                 }
@@ -1503,19 +1554,19 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
         for (int i = 0; i < b - 1; i ++) {
             flag = true;
             for (int j = 0; j < b - i - 1; j ++) {
-                if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].x], \
-                                gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b].y], gpu->nshell, gpu->nshell) < \
-                            LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].x], \
-                                gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1+a-b].y], gpu->nshell, gpu->nshell)))
+                if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x], \
+                                gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y], gpu->nshell, gpu->nshell) < \
+                            LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x], \
+                                gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y], gpu->nshell, gpu->nshell)))
                     //&&
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].x] == q &&  \
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+1].y]== p &&  \
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].x] == q && \
-                    //gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j].y] == p )
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].x] == q &&  \
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].y]== p &&  \
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].x] == q && \
+                    //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].y] == p )
                 {
-                    temp = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b];
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j+a-b] = gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b];
-                    gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[j + 1+a-b] = temp;
+                    temp = sYIJ[j+a-b];
+                    sYIJ[j+a-b] = sYIJ[j + 1+a-b];
+                    sYIJ[j + 1+a-b] = temp;
                     flag = false;
                 }
             }
@@ -1537,25 +1588,24 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
     fprintf(gpu->debugFile,"SS = %i\n",a);
     for (int i = 0; i<a; i++) {
         fprintf(gpu->debugFile,"%8i %4i %4i %18.13f Q=%4i %4i %4i %4i prim = %4i %4i\n",i, \
-                gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].x, \
-                gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].y, \
-                LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].x], gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].y], gpu->nshell, gpu->nshell),\
-                gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].x], \
-                gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].y], \
-                gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].x], \
-                gpu->gpu_basis->sorted_Qnumber->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].y], \
-                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].x]], \
-                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[i].y]]);
+                sYIJ[i].x, \
+                sYIJ[i].y, \
+                LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[i].x], gpu->gpu_basis->sorted_Q->_hostData[sYIJ[i].y], gpu->nshell, gpu->nshell),\
+                gpu->gpu_basis->sorted_Q->_hostData[sYIJ[i].x], \
+                gpu->gpu_basis->sorted_Q->_hostData[sYIJ[i].y], \
+                gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[i].x], \
+                gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[i].y], \
+                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[i].x]], \
+                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[i].y]]);
     }
 #endif
 
     if (pairCut) {
-        // the sort filled the first a = sqrQshell entries of a Qshell^2
-        // buffer; keep only those (the full buffer is quadratic too)
+        // the sort filled the first a = sqrQshell entries (host memory);
+        // the GPU gets only those
         const unsigned int npair = (unsigned int) gpu->gpu_cutoff->sqrQshell;
         gpu_buffer_type<int2>* listed = new gpu_buffer_type<int2>(npair > 0 ? npair : 1u);
-        memcpy(listed->_hostData, gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData, sizeof(int2) * npair);
-        delete gpu->gpu_cutoff->sorted_YCutoffIJ;
+        memcpy(listed->_hostData, sYIJ, sizeof(int2) * npair);
         gpu->gpu_cutoff->sorted_YCutoffIJ = listed;
 
         // per listed pair a = (I,J), I = sorted_Q[.x], J = sorted_Q[.y]:
@@ -1832,6 +1882,10 @@ extern "C" void gpu_get_use_compact_o_(bool* flag)
 //  caller of gpu_upload_basis never calls this, so gpu->onTheFly stays at
 //  its gpu_setup_ default of false and behavior is unchanged for them.
 //-----------------------------------------------
+// GPUPAIRCUT: one-electron pair list threshold, a tenth of the kernel's
+// fixed coreIntegralCutoff (1e-12), so the list keeps every pair the kernel uses
+#define OEI_LIST_CUT (1.0e-13)
+
 //-----------------------------------------------
 //  GPUPAIRCUT (quick_method%gpuPairCut, gate gpu_pair_cutoffs() in
 //  quick_basis_module): the next gpu_upload_cutoff_matrix_ keeps the Schwarz
@@ -1840,6 +1894,70 @@ extern "C" void gpu_get_use_compact_o_(bool* flag)
 //  One-shot: consumed (reset) by gpu_upload_cutoff_matrix_, so every other
 //  caller keeps the dense tables.
 //-----------------------------------------------
+//-----------------------------------------------
+//  GPUPAIRCUT, DnC RHF energies (quick_dnc_screen_module's
+//  scr_gpu_pattern_upload): the Fock pattern with the density-pattern
+//  block offsets and the shells per atom, once per run. From then on the
+//  kernels take max |P| and the Fock-pattern flag of a shell pair from
+//  these and from patDval (gpu_upload_pattern_dval_, every cycle), and
+//  gpu_upload_cutoff_ no longer uploads the dense cutMatrix.
+//  rowptr, col, shs, shf are 1-based (Fortran); blk is 0-based or -1.
+//-----------------------------------------------
+extern "C" void gpu_upload_dnc_pattern_(int* natom, int* rowptr, int* nF, int* col, long long* blk,
+        int* shs, int* shf, long long* nval, int* accepted)
+{
+    PRINTDEBUG("BEGIN TO UPLOAD DNC PATTERN");
+    *accepted = 0;
+    const int na = *natom;
+    const int nf = *nF;
+    if (*nval <= 0 || *nval > (long long) 0xFFFFFFFFu) {
+        fprintf(stderr, "GPUPAIRCUT: %lld density-pattern values cannot be uploaded\n", (long long) *nval);
+        exit(1);
+    }
+    gpu->gpu_cutoff->patFRowPtr = new gpu_buffer_type<int>(na + 1);
+    gpu->gpu_cutoff->patFCol = new gpu_buffer_type<int>(nf > 0 ? nf : 1);
+    gpu->gpu_cutoff->patFBlk = new gpu_buffer_type<long long>(nf > 0 ? nf : 1);
+    gpu->gpu_cutoff->patShellFirst = new gpu_buffer_type<int>(na);
+    gpu->gpu_cutoff->patShellCount = new gpu_buffer_type<int>(na);
+    gpu->gpu_cutoff->patDval = new gpu_buffer_type<QUICKDouble>((unsigned int) *nval);
+    for (int a = 0; a <= na; a++) gpu->gpu_cutoff->patFRowPtr->_hostData[a] = rowptr[a] - 1;
+    for (int k = 0; k < nf; k++) {
+        gpu->gpu_cutoff->patFCol->_hostData[k] = col[k] - 1;
+        gpu->gpu_cutoff->patFBlk->_hostData[k] = blk[k];
+    }
+    for (int a = 0; a < na; a++) {
+        gpu->gpu_cutoff->patShellFirst->_hostData[a] = shs[a] - 1;
+        gpu->gpu_cutoff->patShellCount->_hostData[a] = shf[a] - shs[a] + 1;
+    }
+    gpu->gpu_cutoff->patFRowPtr->Upload();
+    gpu->gpu_cutoff->patFCol->Upload();
+    gpu->gpu_cutoff->patFBlk->Upload();
+    gpu->gpu_cutoff->patShellFirst->Upload();
+    gpu->gpu_cutoff->patShellCount->Upload();
+    gpu->gpu_sim.patFRowPtr = gpu->gpu_cutoff->patFRowPtr->_devData;
+    gpu->gpu_sim.patFCol = gpu->gpu_cutoff->patFCol->_devData;
+    gpu->gpu_sim.patFBlk = gpu->gpu_cutoff->patFBlk->_devData;
+    gpu->gpu_sim.patShellFirst = gpu->gpu_cutoff->patShellFirst->_devData;
+    gpu->gpu_sim.patShellCount = gpu->gpu_cutoff->patShellCount->_devData;
+    gpu->gpu_sim.patDval = gpu->gpu_cutoff->patDval->_devData;
+    *accepted = 1;
+    PRINTDEBUG("COMPLETE UPLOADING DNC PATTERN");
+}
+
+
+//  max |P| per shell pair on the density pattern, every cycle (from scr_update)
+extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
+{
+    if (gpu->gpu_cutoff->patDval == NULL
+            || (long long) gpu->gpu_cutoff->patDval->_length != *n) {
+        fprintf(stderr, "GPUPAIRCUT: density-pattern values not set up for %lld values\n", (long long) *n);
+        exit(1);
+    }
+    memcpy(gpu->gpu_cutoff->patDval->_hostData, dval, sizeof(QUICKDouble) * (size_t) *n);
+    gpu->gpu_cutoff->patDval->Upload();
+}
+
+
 extern "C" void gpu_upload_paircut_(bool* pairCut)
 {
     PRINTDEBUG("BEGIN TO UPLOAD PAIRCUT FLAG");
@@ -1943,8 +2061,52 @@ extern "C" void gpu_upload_oei_(int* nextatom, QUICKDouble* extxyz, QUICKDouble*
     }
     gpu->gpu_sim.Xcoeff_oei = onTheFly ? NULL : gpu->gpu_basis->Xcoeff_oei->_devData;
 
-    // allocate array for sorted shell pair info
-    gpu->gpu_cutoff->sorted_OEICutoffIJ = new gpu_buffer_type<int2>(gpu->gpu_basis->Qshell * gpu->gpu_basis->Qshell);
+    // GPUPAIRCUT: keep only the shell pairs with a primitive pair whose overlap
+    // prefactor x contraction coefficients exceeds OEI_LIST_CUT. iclass_oei
+    // skips every primitive pair with |Xcoeff_oei| <= coreIntegralCutoff
+    // (1e-12, gpu_upload_cutoff_ checks it stays >= OEI_LIST_CUT), so a pair
+    // without one adds nothing and leaving it out does not change any
+    // integral. The test uses the same formula as the Xcoeff_oei table below
+    // (and onthefly_Xcoeff_oei), with the pair's own angular momenta.
+    const bool screenOEI = gpu->pairCutOEI;
+    gpu->pairCutOEI = false;
+    gpu->gpu_sim.oeiListCut = screenOEI ? OEI_LIST_CUT : 0.0;
+    std::vector<int2> oeiHost;
+    auto oei_pair_significant = [&](int iq, int jq) -> bool {
+        const int i = gpu->gpu_basis->sorted_Q->_hostData[iq];
+        const int j = gpu->gpu_basis->sorted_Q->_hostData[jq];
+        const int angI = gpu->gpu_basis->sorted_Qnumber->_hostData[iq];
+        const int angJ = gpu->gpu_basis->sorted_Qnumber->_hostData[jq];
+        const int kAtomI = gpu->gpu_basis->katom->_hostData[i];
+        const int kAtomJ = gpu->gpu_basis->katom->_hostData[j];
+        const int KsumtypeI = gpu->gpu_basis->Ksumtype->_hostData[i];
+        const int KsumtypeJ = gpu->gpu_basis->Ksumtype->_hostData[j];
+        QUICKDouble DIJ = 0.0;
+        for (int k = 0; k < 3; k++) {
+            DIJ += SQR(LOC2(gpu->xyz->_hostData, k, kAtomI - 1, 3, gpu->natom)
+                    - LOC2(gpu->xyz->_hostData, k, kAtomJ - 1, 3, gpu->natom));
+        }
+        for (int ii = 0; ii < gpu->gpu_basis->kprim->_hostData[i]; ii++) {
+            for (int jj = 0; jj < gpu->gpu_basis->kprim->_hostData[j]; jj++) {
+                const QUICKDouble EI = LOC2(gpu->gpu_basis->gcexpo->_hostData, ii, KsumtypeI - 1, MAXPRIM, gpu->nbasis);
+                const QUICKDouble EJ = LOC2(gpu->gpu_basis->gcexpo->_hostData, jj, KsumtypeJ - 1, MAXPRIM, gpu->nbasis);
+                const QUICKDouble X = 2.0 * PI_TO_3HALF * sqrt((EI + EJ) / PI)
+                    * pow((EI + EJ), -1.5) * exp((-EI * EJ * DIJ) / (EI + EJ));
+                const QUICKDouble x = X * LOC2(gpu->gpu_basis->gccoeff->_hostData, ii, KsumtypeI + angI - 1, MAXPRIM, gpu->nbasis)
+                    * LOC2(gpu->gpu_basis->gccoeff->_hostData, jj, KsumtypeJ + angJ - 1, MAXPRIM, gpu->nbasis);
+                if (fabs(x) > OEI_LIST_CUT) return true;
+            }
+        }
+        return false;
+    };
+
+    // allocate array for sorted shell pair info (with GPUPAIRCUT: filled on
+    // the host first, then only the kept pairs go to the GPU)
+    if (screenOEI) {
+        gpu->gpu_cutoff->sorted_OEICutoffIJ = NULL;
+    } else {
+        gpu->gpu_cutoff->sorted_OEICutoffIJ = new gpu_buffer_type<int2>(gpu->gpu_basis->Qshell * gpu->gpu_basis->Qshell);
+    }
 
     unsigned char sort_method = 0;
     unsigned int a = 0;
@@ -1991,10 +2153,21 @@ extern "C" void gpu_upload_oei_(int* nextatom, QUICKDouble* extxyz, QUICKDouble*
                                     }
 
                                     if(bSignificant){*/
+                                    if (screenOEI) {
+                                        if (oei_pair_significant(i, j)) {
+                                            int2 e;
+                                            e.x = i;
+                                            e.y = j;
+                                            oeiHost.push_back(e);
+                                            ++a;
+                                            ++b;
+                                        }
+                                    } else {
                                     gpu->gpu_cutoff->sorted_OEICutoffIJ->_hostData[a].x = i;
                                     gpu->gpu_cutoff->sorted_OEICutoffIJ->_hostData[a].y = j;
                                     ++a;
                                     ++b;
+                                    }
                                     //}
                                 }
                             }
@@ -2005,6 +2178,10 @@ extern "C" void gpu_upload_oei_(int* nextatom, QUICKDouble* extxyz, QUICKDouble*
         }
     }
 
+    if (screenOEI) {
+        gpu->gpu_cutoff->sorted_OEICutoffIJ = new gpu_buffer_type<int2>(a > 0 ? a : 1u);
+        if (a > 0) memcpy(gpu->gpu_cutoff->sorted_OEICutoffIJ->_hostData, oeiHost.data(), sizeof(int2) * a);
+    }
     gpu->gpu_cutoff->sorted_OEICutoffIJ->Upload();
     gpu->gpu_sim.sorted_OEICutoffIJ = gpu->gpu_cutoff->sorted_OEICutoffIJ->_devData;
     gpu->gpu_sim.Qshell_OEI = a;
@@ -3395,6 +3572,13 @@ extern "C" void gpu_cleanup_()
     SAFE_DELETE(gpu->gpu_cutoff->pairY);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
+    SAFE_DELETE(gpu->gpu_cutoff->patFCol);
+    SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
+    SAFE_DELETE(gpu->gpu_cutoff->patShellFirst);
+    SAFE_DELETE(gpu->gpu_cutoff->patShellCount);
+    SAFE_DELETE(gpu->gpu_cutoff->patDval);
+    gpu->gpu_sim.patDval = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->dcConnect);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisCount);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisList);
@@ -3464,6 +3648,13 @@ extern "C" void gpu_cleanup_fragment_()
     SAFE_DELETE(gpu->gpu_cutoff->pairY);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
+    SAFE_DELETE(gpu->gpu_cutoff->patFCol);
+    SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
+    SAFE_DELETE(gpu->gpu_cutoff->patShellFirst);
+    SAFE_DELETE(gpu->gpu_cutoff->patShellCount);
+    SAFE_DELETE(gpu->gpu_cutoff->patDval);
+    gpu->gpu_sim.patDval = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->dcConnect);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisCount);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisList);
@@ -3725,6 +3916,13 @@ extern "C" void gpu_addint_(QUICKDouble* o, int* intindex, char* intFileName)
     SAFE_DELETE(gpu->gpu_cutoff->pairY);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
     SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
+    SAFE_DELETE(gpu->gpu_cutoff->patFCol);
+    SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
+    SAFE_DELETE(gpu->gpu_cutoff->patShellFirst);
+    SAFE_DELETE(gpu->gpu_cutoff->patShellCount);
+    SAFE_DELETE(gpu->gpu_cutoff->patDval);
+    gpu->gpu_sim.patDval = NULL;
     delete gpu->gpu_cutoff->dcConnect;
 #if defined(USE_LEGACY_ATOMICS)
     delete gpu->gpu_calculated->oULL;

@@ -44,6 +44,8 @@ module quick_dnc_screen_module
    public :: scr_on, scr_ready, scr_setup, scr_update, scr_check
    public :: scr_dmax, scr_dpair, scr_conn, scr_set_bra, scr_clear_bra, scr_d, scr_c
    public :: screen_check_on, scr_report
+   ! GPUPAIRCUT on GPU builds: the GPU kernels screen on these patterns too
+   public :: scr_gpu_on, scr_gpu_pattern_upload, scr_gpu_dval_upload
    ! QUICK_SCREEN_STATS: counters of the pair-list loop (per Fock build)
    public :: scr_stats, scr_n_visit, scr_n_schwarz, scr_n_comp, scr_n_jonly, scr_n_konly, scr_n_both
 
@@ -52,6 +54,9 @@ module quick_dnc_screen_module
    integer(int64), save :: scr_n_visit = 0, scr_n_schwarz = 0, scr_n_comp = 0
    integer(int64), save :: scr_n_jonly = 0, scr_n_konly = 0, scr_n_both = 0
    logical, save :: scr_ready = .false.
+   ! the GPU accepted the patterns (scr_gpu_pattern_upload): dval goes to the
+   ! GPU every cycle instead of the dense cutmatrix, and dcconnect is not uploaded
+   logical, save :: scr_gpu_on = .false.
    logical, save :: checked_start = .false.
 
    integer(int64), allocatable, save :: dblk_off(:)     ! (patP%nblk)
@@ -334,6 +339,67 @@ contains
            size(dval), 8.0d0*size(dval)/1.0d6, trim(merge('yes','no ',allocated(cutmatrix))), &
            trim(merge('yes','no ',allocated(dcconnect))), 12.0d0*dble(jshell)**2/1.0d6
    end subroutine scr_report
+
+
+   !------------------------------------------------------------------
+   ! GPUPAIRCUT, DnC RHF energies on GPU builds (main.f90, after scr_setup):
+   ! the Fock pattern per atom, and for each of its entries the offset of
+   ! the same atom pair's block in dval (-1 if the pair is not on the
+   ! density pattern), with the shells of each atom. The GPU kernels then
+   ! take max |P| and the Fock-pattern flag of a shell pair from these
+   ! (gpu.cu gpu_upload_dnc_pattern_, gpu_get2e_subs.h dnc_pattern_pf),
+   ! the same numbers as the dense cutmatrix and dcconnect. accepted is
+   ! .false. where the GPU code does not support it (HIP): then the dense
+   ! tables are used as before.
+   !------------------------------------------------------------------
+   subroutine scr_gpu_pattern_upload(accepted)
+      use quick_molspec_module, only: natom
+      logical, intent(out) :: accepted
+      integer(int64), allocatable :: fblk(:)
+      integer :: a, k, kp, kpend, nf, iacc
+      integer(int64) :: nval
+
+      accepted = .false.
+      scr_gpu_on = .false.
+      if (.not. scr_ready) return
+      nf = patF%row_ptr(natom+1) - 1
+      allocate(fblk(max(nf,1)))
+      do a = 1, natom
+         ! both rows ascending: one merge pass per atom
+         kp = patP%row_ptr(a)
+         kpend = patP%row_ptr(a+1) - 1
+         do k = patF%row_ptr(a), patF%row_ptr(a+1)-1
+            do while (kp <= kpend)
+               if (patP%col_atom(kp) >= patF%col_atom(k)) exit
+               kp = kp + 1
+            enddo
+            fblk(k) = -1_int64
+            if (kp <= kpend) then
+               if (patP%col_atom(kp) == patF%col_atom(k)) fblk(k) = dblk_off(kp)
+            endif
+         enddo
+      enddo
+      nval = size(dval, kind=int64)
+      iacc = 0
+#if defined(GPU) || defined(MPIV_GPU)
+      call gpu_upload_dnc_pattern(natom, patF%row_ptr, nf, patF%col_atom, fblk, shs, shf, nval, iacc)
+#endif
+      deallocate(fblk)
+      accepted = (iacc /= 0)
+      scr_gpu_on = accepted
+   end subroutine scr_gpu_pattern_upload
+
+
+   ! every cycle, after scr_update: max |P| per shell pair on the density
+   ! pattern to the GPU (in place of the dense cutmatrix)
+   subroutine scr_gpu_dval_upload()
+      integer(int64) :: n
+      if (.not. scr_gpu_on) return
+      n = size(dval, kind=int64)
+#if defined(GPU) || defined(MPIV_GPU)
+      call gpu_upload_pattern_dval(dval, n)
+#endif
+   end subroutine scr_gpu_dval_upload
 
 
    ! QUICK_SCREEN_CHECK set in the environment

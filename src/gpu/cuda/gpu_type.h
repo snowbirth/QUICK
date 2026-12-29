@@ -93,6 +93,17 @@ struct gpu_cutoff_type {
     gpu_buffer_type<QUICKDouble> *pairY;
     gpu_buffer_type<QUICKULL> *pairPrimOff;
     gpu_buffer_type<QUICKDouble> *pairPrim;
+    // GPUPAIRCUT, DnC RHF energies: the Fock pattern (patF) per atom with,
+    // per entry, the offset of its density-pattern block in patDval (-1 if
+    // not on patP), and the max |P| per shell pair on patP (patDval,
+    // refreshed every cycle) -- instead of the dense nshell^2 cutMatrix
+    // and dcConnect. NULL otherwise.
+    gpu_buffer_type<int> *patFRowPtr;
+    gpu_buffer_type<int> *patFCol;
+    gpu_buffer_type<long long> *patFBlk;
+    gpu_buffer_type<int> *patShellFirst;
+    gpu_buffer_type<int> *patShellCount;
+    gpu_buffer_type<QUICKDouble> *patDval;
 
     // DnC fragment-connectivity flags (jshell x jshell), NULL for non-DnC jobs
     gpu_buffer_type<int> *dcConnect;
@@ -237,6 +248,8 @@ struct gpu_simulation_type {
     int ffStart;
     int maxL;
     int Qshell_OEI; // number of Qshell pairs after OEI prescreening
+    // GPUPAIRCUT: threshold of the one-electron pair list screening (0: not screened)
+    QUICKDouble oeiListCut;
 
     //New XC implementation
     int npoints;                                //Total number of packed grid points
@@ -388,6 +401,16 @@ struct gpu_simulation_type {
     QUICKDouble *pairY;
     QUICKULL *pairPrimOff;
     QUICKDouble *pairPrim;
+    // GPUPAIRCUT with the DnC patterns (NULL otherwise; see dnc_pattern_pf):
+    // row A of patF = patFCol[patFRowPtr[A] .. patFRowPtr[A+1]-1] (atoms,
+    // 0-based, ascending); max |P| of shells X on A, Y on C (patF entry k)
+    // = patDval[patFBlk[k] + (Y-patShellFirst[C])*patShellCount[A] + X-patShellFirst[A]]
+    int *patFRowPtr;
+    int *patFCol;
+    long long *patFBlk;
+    int *patShellFirst;
+    int *patShellCount;
+    QUICKDouble *patDval;
     int *dcConnect; // NULL for non-DnC jobs; jshell x jshell fragment-connectivity flags
     QUICKDouble integralCutoff;
     QUICKDouble coreIntegralCutoff;
@@ -542,6 +565,8 @@ struct gpu_type {
     bool onTheFly;
     // one-shot GPUPAIRCUT flag for the next gpu_upload_cutoff_matrix_ (gpu_upload_paircut_)
     bool pairCut;
+    // GPUPAIRCUT for the next gpu_upload_oei_ (screened one-electron pair list)
+    bool pairCutOEI;
 
     gpu_buffer_type<int> *iattype;
     gpu_buffer_type<QUICKDouble> *xyz;

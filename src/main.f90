@@ -43,7 +43,7 @@
      use quick_files_module, only: ioutfile, outFileName
     use quick_molspec_module, only: quick_molspec, natom, alloc
     use quick_basis_module, only: nbasis, dense_prim_tables
-    use quick_dnc_screen_module, only: scr_setup, scr_on, scr_report
+    use quick_dnc_screen_module, only: scr_setup, scr_on, scr_report, scr_gpu_pattern_upload
     use quick_files_module, only: write_molden, set_quick_files, print_quick_io_file
     use quick_files_module, only: mfccXyzFileName, mfccRptXyzFileName
     use quick_mfcc_module, only: npmfcc, nmfccextra, nmfcccap, kxiaoconnect
@@ -51,7 +51,8 @@
     use quick_molsurface_module, only: generate_MKS_surfaces
 #if defined(GPU) || defined(MPIV_GPU)
     use quick_basis_module, only: quick_basis, aexp, cutprim, dcoeff, itype, &
-            jbasis, jshell, maxcontract, ncontract, nprim, nshell, Ycutoff, gpu_eri_onthefly, gpu_pair_cutoffs
+            jbasis, jshell, maxcontract, ncontract, nprim, nshell, Ycutoff, gpu_eri_onthefly, gpu_pair_cutoffs, &
+            gpu_pair_patterns
     use quick_molspec_module, only : xyz
     use quick_method_module, only: delete, upload
     use quick_divcon_module, only: DCConnect
@@ -73,6 +74,7 @@
 #if defined(GPU) || defined(MPIV_GPU)
     logical :: gpuOnTheFly              ! gpu_eri_onthefly(), passed to gpu_upload_onthefly
     logical :: gpuPairCut               ! gpu_pair_cutoffs(), passed to gpu_upload_paircut
+    logical :: gpuPattern               ! the GPU screens on the DnC patterns (gpu_pair_patterns)
 #endif
     integer :: ierr                     ! return error info
     integer :: i,j,k
@@ -315,7 +317,18 @@
       gpuPairCut = gpu_pair_cutoffs()
       call gpu_upload_paircut(gpuPairCut)
       call gpu_upload_cutoff_matrix(Ycutoff, cutPrim)
-      if (quick_method%DIVCON .or. quick_method%DCMP2only) call gpu_upload_dcconnect(DCConnect)
+      ! GPUPAIRCUT, DnC RHF energies: density maxima and subsystem connectivity
+      ! from the DnC patterns on the GPU, instead of the dense cutmatrix and
+      ! dcconnect (scr_setup is the CPU pattern screening's setup)
+      gpuPattern = .false.
+      if (gpu_pair_patterns()) then
+        call scr_setup()
+        scr_on = .true.
+        call scr_gpu_pattern_upload(gpuPattern)
+        if (.not. gpuPattern) scr_on = .false.
+        if (gpuPattern .and. master) call scr_report(iOutFile)
+      endif
+      if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. .not. gpuPattern) call gpu_upload_dcconnect(DCConnect)
       call gpu_upload_oei(quick_molspec%nExtAtom, quick_molspec%extxyz, quick_molspec%extchg, ierr)
     endif
 #endif

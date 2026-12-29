@@ -19,7 +19,7 @@
 #endif
      use quick_timer_module, only: timer_begin, timer_end, timer_cumer
      use quick_cutoff_module, only: cshell_density_cutoff
-     use quick_dnc_screen_module, only: scr_on, scr_update, scr_check, screen_check_on
+     use quick_dnc_screen_module, only: scr_on, scr_update, scr_check, screen_check_on, scr_gpu_dval_upload
      use quick_eri_cshell_module, only: getCshellEriDC, getCshellEriEnergy, getCshellEriDCPairs
      use quick_oei_module, only:get1eEnergy,get1e
      use quick_shellpair_module, only: quick_spl
@@ -139,6 +139,9 @@
         quick_qm_struct%vec,quick_qm_struct%dense)
         call gpu_upload_cutoff(cutmatrix,quick_method%integralCutoff,quick_method%primLimit,quick_method%DMCutoff, &
                                 quick_method%coreIntegralCutoff)
+        ! GPUPAIRCUT with the DnC patterns: the density maxima of this cycle
+        ! (scr_update above) instead of the dense cutmatrix (not uploaded then)
+        call scr_gpu_dval_upload()
 
      endif
 #endif

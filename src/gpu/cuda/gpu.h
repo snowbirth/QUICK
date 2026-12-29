@@ -31,6 +31,8 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble *, QUICKDouble *);
 extern "C" void gpu_upload_dcconnect_(int *);
 extern "C" void gpu_upload_onthefly_(bool *);
 extern "C" void gpu_upload_paircut_(bool *);
+extern "C" void gpu_upload_dnc_pattern_(int *, int *, int *, int *, long long *, int *, int *, long long *, int *);
+extern "C" void gpu_upload_pattern_dval_(QUICKDouble *, long long *);
 extern "C" void gpu_upload_cfmm_near_(int *, int *);
 extern "C" void gpu_launch_cshell_eri_();
 extern "C" void gpu_set_cfmm_(int *);

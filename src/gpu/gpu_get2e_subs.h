@@ -93,6 +93,42 @@ __device__ static inline QUICKDouble onthefly_Xcoeff(const int ISH, const int JS
 }
 
 /*
+ GPUPAIRCUT with the DnC patterns (devSim.patDval != NULL): max |P| (p) and
+ the Fock-pattern flag (f, 0 or 1) of the shell pair (X, Y), 0-based shells,
+ from a binary search of Y's atom in X's atom row of the Fock pattern. The
+ same numbers as the dense cutMatrix(X,Y) and dcConnect(X,Y): the density is
+ exactly zero off the density pattern, and patF is the subsystem
+ connectivity (quick_dnc_pattern_module, quick_dnc_screen_module).
+ */
+__device__ static inline void dnc_pattern_pf(const int X, const int Y, QUICKDouble &p, QUICKDouble &f)
+{
+    const int A = devSim.katom[X] - 1;
+    const int C = devSim.katom[Y] - 1;
+    int lo = devSim.patFRowPtr[A];
+    int hi = devSim.patFRowPtr[A + 1] - 1;
+    p = 0.0;
+    f = 0.0;
+    while (lo <= hi) {
+        const int mid = (lo + hi) >> 1;
+        const int c = devSim.patFCol[mid];
+        if (c == C) {
+            f = 1.0;
+            const long long off = devSim.patFBlk[mid];
+            if (off >= 0) {
+                p = devSim.patDval[off + (long long) (Y - devSim.patShellFirst[C]) * devSim.patShellCount[A]
+                        + (X - devSim.patShellFirst[A])];
+            }
+            return;
+        }
+        if (c < C) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+}
+
+/*
  Redirects an O-matrix Fock-write (row, col are 0-based global basis
  indices, matching every existing atomicAdd(&LOC2(devSim.o, row, col, ...))
  call site) into the compact per-fragment-block buffer instead of the
@@ -1048,10 +1084,15 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
             QUICKDouble DNMax = MAX(MAX(4.0 * val_ii_jj, 4.0 * val_kk_ll),
                     MAX(MAX(val_ii_ll, val_ii_kk), MAX(val_jj_kk, val_jj_ll)));
 #else
-            QUICKDouble DNMax = MAX(
+            // with the DnC patterns (GPUPAIRCUT) DNMax is formed below, after
+            // the Schwarz test; otherwise from the dense cutMatrix here
+            QUICKDouble DNMax = 0.0;
+            if (devSim.patDval == NULL) {
+            DNMax = MAX(
                     MAX(4.0 * LOC2(devSim.cutMatrix, ii, jj, nshell, nshell), 4.0 * LOC2(devSim.cutMatrix, kk, ll, nshell, nshell)),
                     MAX(MAX(LOC2(devSim.cutMatrix, ii, ll, nshell, nshell), LOC2(devSim.cutMatrix, ii, kk, nshell, nshell)),
                         MAX(LOC2(devSim.cutMatrix, jj, kk, nshell, nshell), LOC2(devSim.cutMatrix, jj, ll, nshell, nshell))));
+            }
 #endif
 
             // DnC fragment-connectivity screening -- CUDA port of eri.fh's
@@ -1065,7 +1106,7 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
             // devSim.dcConnect is NULL for non-DnC jobs, so this is a no-op then
             // (today's GPU-DnC behavior, unchanged) -- it is only non-NULL when
             // gpu_upload_dcconnect has uploaded it for a DIVCON/DCMP2only job.
-            if (devSim.dcConnect != NULL) {
+            if (devSim.dcConnect != NULL && devSim.patDval == NULL) {
                 DNMax = MAX(
                         MAX(4.0 * LOC2(devSim.cutMatrix, ii, jj, nshell, nshell) * LOC2(devSim.dcConnect, kk, ll, nshell, nshell),
                             4.0 * LOC2(devSim.cutMatrix, kk, ll, nshell, nshell) * LOC2(devSim.dcConnect, ii, jj, nshell, nshell)),
@@ -1091,8 +1132,24 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
             const QUICKDouble schwarz_klij = (devSim.pairY != NULL)
                 ? devSim.pairY[b] * devSim.pairY[a]
                 : LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell);
-            if (cfmm_keep && schwarz_klij > devSim.integralCutoff
-                && (schwarz_klij * DNMax) > devSim.integralCutoff) {
+            const bool pass_schwarz = cfmm_keep && schwarz_klij > devSim.integralCutoff;
+            // DnC patterns: the six density arms from pattern lookups, only
+            // for quartets that pass the Schwarz test (same values and the
+            // same products as the dense cutMatrix x dcConnect form above)
+            if (pass_schwarz && devSim.patDval != NULL) {
+                QUICKDouble p_ij, f_ij, p_kl, f_kl, p_il, f_il, p_ik, f_ik, p_jk, f_jk, p_jl, f_jl;
+                dnc_pattern_pf(ii, jj, p_ij, f_ij);
+                dnc_pattern_pf(kk, ll, p_kl, f_kl);
+                dnc_pattern_pf(ii, ll, p_il, f_il);
+                dnc_pattern_pf(ii, kk, p_ik, f_ik);
+                dnc_pattern_pf(jj, kk, p_jk, f_jk);
+                dnc_pattern_pf(jj, ll, p_jl, f_jl);
+                DNMax = MAX(
+                        MAX(4.0 * p_ij * f_kl, 4.0 * p_kl * f_ij),
+                        MAX(MAX(p_il * f_jk, p_ik * f_jl),
+                            MAX(p_jk * f_il, p_jl * f_ik)));
+            }
+            if (pass_schwarz && (schwarz_klij * DNMax) > devSim.integralCutoff) {
 #endif
 #if defined(OSHELL)
   #if defined(int_sp)
