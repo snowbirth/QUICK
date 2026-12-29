@@ -227,6 +227,12 @@ subroutine electdiisdc(jscf,ierr)
 !     call computeLRI(c_coords,c_zeta,c_chg)
 !-----------------------------------------------
 
+   ! The DIIS / DENSDIIS history (2 x maxdiisscf matrices of nbasis^2) is used
+   ! only inside the master blocks below (Fock DIIS and DENSDIIS); the other
+   ! ranks receive the result by broadcast. So only the master holds it:
+   ! 20 fewer nbasis^2 matrices on every other rank (8.1 GB each at 31,795
+   ! basis functions).
+   if (master) then
    allocate(allerror(nbasis,nbasis,quick_method%maxdiisscf), stat=ierr1)
    if (ierr1 /= 0) then
       call PrtErr(iOutFile,'Could not allocate the divide and conquer DIIS error history.')
@@ -238,6 +244,7 @@ subroutine electdiisdc(jscf,ierr)
       call PrtErr(iOutFile,'Could not allocate the divide and conquer DIIS operator history.')
       ierr = 34
       return
+   endif
    endif
 
    bCalc1e = .true.
@@ -1439,7 +1446,13 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    call dc_assemble_density(temp)
 
    diff = abs(temp - elecs)
-   fermidone = (diff < etoler)
+   ! The count of the assembled density is a different sum (Tr(PS) over all
+   ! nbasis^2 elements) of the quantity the search converged to etoler; its
+   ! rounding grows with the system (about 1e-8 already at 12,618 electrons,
+   ! where it stopped a run whose search had converged). It is checked against
+   ! max(etoler, 1e-11 * electrons): unchanged below 1,000 electrons, and still
+   ! far below the O(1) errors a wrong index mapping would give.
+   fermidone = (diff < max(etoler, 1.0d-11*elecs))
 
    ! Report whether the normalization constraint was satisfied. Failure is not
    ! unusual on the first couple of SCF cycles and usually clears by itself, but
