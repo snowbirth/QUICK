@@ -1512,7 +1512,13 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
    enddo
 
    diff = abs(temp - elecs)
-   fermidone = (diff < etoler)
+   ! The count of the assembled density is a different sum (Tr(PS) over all
+   ! nbasis^2 elements) of the quantity the search converged to etoler; its
+   ! rounding grows with the system (about 1e-8 already at 12,618 electrons,
+   ! where it stopped a run whose search had converged). It is checked against
+   ! max(etoler, 1e-11 * electrons): unchanged below 1,000 electrons, and still
+   ! far below the O(1) errors a wrong index mapping would give.
+   fermidone = (diff < max(etoler, 1.0d-11*elecs))
 
    ! Report whether the normalization constraint was satisfied. Failure is not
    ! unusual on the first couple of SCF cycles and usually clears by itself, but
