@@ -236,6 +236,7 @@ for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc paircutd paircutck; do
 done
 log "  cfmmst, last cycle: $(grep '^ CFMM: exact quartets' cfmmst.out | tail -1 | sed 's/, max |P|.*//')"
 log "  paircut: $(grep -m1 'DnC PAIR SCREENING' paircut.out)"
-log "  paircutck, largest of the per-cycle checks: $(grep 'PAIR SCREENING CHECK' paircutck.out | sed 's/.*= *\([0-9.E+-]*\).*/\1/' | sort -g | tail -1)  ($(grep -c 'PAIR SCREENING CHECK' paircutck.out) checks)"
+log "  paircutck, largest pattern-vs-cutmatrix difference over the cycles: $(grep 'PAIR SCREENING CHECK' paircutck.out | sed 's/.*cutmatrix| = *\([0-9.E+-]*\),.*/\1/' | sort -g | tail -1)" \
+    "($(grep -c 'PAIR SCREENING CHECK' paircutck.out) checks; Fock-pattern disagreements: $(grep 'PAIR SCREENING CHECK' paircutck.out | sed 's/.*disagree = *\([0-9]*\),.*/\1/' | sort -n | tail -1))"
 log "  cfmmst, last cycle: $(grep '^ CFMM STATS' cfmmst.out | tail -1 | sed 's/; exchange bound.*//')"
 log "done $(date)"
