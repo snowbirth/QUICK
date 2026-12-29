@@ -80,6 +80,12 @@ struct gpu_cutoff_type {
     gpu_buffer_type<QUICKDouble> *cutMatrix;
     gpu_buffer_type<QUICKDouble> *YCutoff;
     gpu_buffer_type<QUICKDouble> *cutPrim;
+    // GPUPAIRCUT: Schwarz bound and primitive-pair cutoffs per listed
+    // shell pair (sorted_YCutoffIJ), instead of the dense nshell^2 YCutoff
+    // and jbasis^2 cutPrim (both NULL then); NULL otherwise
+    gpu_buffer_type<QUICKDouble> *pairY;
+    gpu_buffer_type<QUICKULL> *pairPrimOff;
+    gpu_buffer_type<QUICKDouble> *pairPrim;
 
     // Cutoff criteria
     QUICKDouble integralCutoff;
@@ -342,6 +348,12 @@ struct gpu_simulation_type {
     unsigned int *cfmm_near;
     QUICKDouble *YCutoff;
     QUICKDouble *cutPrim;
+    // GPUPAIRCUT (NULL otherwise): pairY[a] = YCutoff of listed pair a;
+    // pairPrim[pairPrimOff[a] + JJJ*kprim(I) + III] = cutPrim of its
+    // primitive pair (III of shell I, JJJ of shell J), a = (I,J)
+    QUICKDouble *pairY;
+    QUICKULL *pairPrimOff;
+    QUICKDouble *pairPrim;
     // Always NULL on HIP for now: gpu_get2e_subs.h (shared with CUDA) checks
     // this to gate DnC fragment-connectivity screening, which is CUDA-only
     // so far -- see gpu_upload_dcconnect_ in cuda/gpu.cu. Kept NULL here so

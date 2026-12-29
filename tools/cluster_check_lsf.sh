@@ -179,6 +179,17 @@ fi
 ./runtest $RT --full > "$TOP/check-$TAG.runtest.log" 2>&1
 log "regression suite:"
 grep -A9 "Test Summary" "$TOP/check-$TAG.runtest.log" >> "$SUM" || log "  (no summary - see check-$TAG.runtest.log)"
+# GPU builds: the suite again with the per-pair GPU cutoffs (GPUPAIRCUT) on
+# for every DnC HF energy test; they must match the same saved outputs.
+# PAIRCUT_SUITE=0 skips this second pass.
+case $KIND in
+  cuda|cudampi)
+    if [ "${PAIRCUT_SUITE:-1}" != 0 ]; then
+      QUICK_GPUPAIRCUT=1 ./runtest $RT --full > "$TOP/check-$TAG.paircut.runtest.log" 2>&1
+      log "regression suite with QUICK_GPUPAIRCUT=1 (per-pair GPU cutoffs for DnC HF energies):"
+      grep -A9 "Test Summary" "$TOP/check-$TAG.paircut.runtest.log" >> "$SUM" || log "  (no summary - see check-$TAG.paircut.runtest.log)"
+    fi ;;
+esac
 
 # ---- smoke test of the new DnC features ---------------------------------
 # gly6: plain DnC (the shell loops, as before), PAIRLIST (shell-pair list
@@ -196,20 +207,24 @@ cp cfmm.in cfmmov.in
 # option 1 + harmonic-reduced form with the quartet statistics (under MPI
 # the statistics are summed over the ranks)
 sed '1s/$/ CFMM CFMM_GROUPS=1 CFMM_HRED=1/' "$G" > cfmmst.in
+# per-pair GPU cutoffs (GPUPAIRCUT; on CPU builds the keyword has no effect)
+sed '1s/$/ GPUPAIRCUT/' "$G" > paircut.in
+sed '1s/$/ CFMM GPUPAIRCUT/' "$G" > cfmmpc.in
 case $KIND in
   serial)  RUN="quick" ;;
   mpi)     RUN="$MPI_LAUNCH quick.MPI" ;;
   cuda)    RUN="quick.cuda" ;;
   cudampi) RUN="$MPI_LAUNCH quick.cuda.MPI" ;;
 esac
-for n in plain pairlist cfmm; do $RUN $n.in > $n.log 2>&1; done
+for n in plain pairlist cfmm paircut cfmmpc; do $RUN $n.in > $n.log 2>&1; done
 QUICK_CFMM_OVERLAP=1 $RUN cfmmov.in > cfmmov.log 2>&1
 QUICK_CFMM_STATS=1 $RUN cfmmst.in > cfmmst.log 2>&1
 REF=$(grep 'TOTAL ENERGY' "$TOP/test/saved/ene_gly6_rhf_sto3g_divcon_atom.out" | awk '{print $NF}')
 log "smoke test (gly6 DnC, reference $REF):"
-for n in plain pairlist cfmm cfmmov cfmmst; do
+for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc; do
   log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
-      "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)"
+      "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)" \
+      "  GPUPAIRCUT line: $(grep -c 'GPU PAIR CUTOFFS' $n.out)"
 done
 log "  cfmmst, last cycle: $(grep '^ CFMM: exact quartets' cfmmst.out | tail -1 | sed 's/, max |P|.*//')"
 log "  cfmmst, last cycle: $(grep '^ CFMM STATS' cfmmst.out | tail -1 | sed 's/; exchange bound.*//')"

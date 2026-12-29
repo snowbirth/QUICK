@@ -647,6 +647,12 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_cutoff->cutMatrix = NULL;
     gpu->gpu_cutoff->YCutoff = NULL;
     gpu->gpu_cutoff->cutPrim = NULL;
+    gpu->gpu_cutoff->pairY = NULL;
+    gpu->gpu_cutoff->pairPrimOff = NULL;
+    gpu->gpu_cutoff->pairPrim = NULL;
+    gpu->gpu_sim.pairY = NULL;
+    gpu->gpu_sim.pairPrimOff = NULL;
+    gpu->gpu_sim.pairPrim = NULL;
     gpu->gpu_cutoff->dcConnect = NULL;
     gpu->gpu_sim.dcConnect = NULL; // only non-NULL for DnC jobs; set by gpu_upload_dcconnect_
     gpu->gpu_cutoff->fragBasisCount = NULL;
@@ -666,6 +672,7 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.fragNp = 0;
     gpu->gpu_sim.fragOCompactSize = 0;
     gpu->onTheFly = false; // only true for DnC jobs; set by gpu_upload_onthefly_
+    gpu->pairCut = false;  // GPUPAIRCUT, one-shot; set by gpu_upload_paircut_
     gpu->gpu_cutoff->integralCutoff = 0.0;
     gpu->gpu_cutoff->coreIntegralCutoff = 0.0;
     gpu->gpu_cutoff->primLimit = 0.0;
@@ -956,11 +963,21 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
     PRINTDEBUG("BEGIN TO UPLOAD CUTOFF");
 
     gpu->gpu_cutoff->natom = gpu->natom;
-    gpu->gpu_cutoff->YCutoff = new gpu_buffer_type<QUICKDouble>(YCutoff, gpu->nshell, gpu->nshell);
-    gpu->gpu_cutoff->cutPrim = new gpu_buffer_type<QUICKDouble>(cutPrim, gpu->jbasis, gpu->jbasis);
+    // GPUPAIRCUT: the dense tables are read here on the host (the sort below
+    // reads the Fortran arrays directly) but not put on the GPU; the kernels
+    // get the per-pair values built after the sort
+    const bool pairCut = gpu->pairCut;
+    gpu->pairCut = false;
+    if (!pairCut) {
+        gpu->gpu_cutoff->YCutoff = new gpu_buffer_type<QUICKDouble>(YCutoff, gpu->nshell, gpu->nshell);
+        gpu->gpu_cutoff->cutPrim = new gpu_buffer_type<QUICKDouble>(cutPrim, gpu->jbasis, gpu->jbasis);
 
-    gpu->gpu_cutoff->YCutoff->Upload( );
-    gpu->gpu_cutoff->cutPrim->Upload( );
+        gpu->gpu_cutoff->YCutoff->Upload( );
+        gpu->gpu_cutoff->cutPrim->Upload( );
+    } else {
+        gpu->gpu_cutoff->YCutoff = NULL;
+        gpu->gpu_cutoff->cutPrim = NULL;
+    }
 
     gpu->gpu_cutoff->sqrQshell = (gpu->gpu_basis->Qshell) * (gpu->gpu_basis->Qshell);
     gpu->gpu_cutoff->sorted_YCutoffIJ = new gpu_buffer_type<int2>(gpu->gpu_cutoff->sqrQshell);
@@ -1532,10 +1549,71 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
     }
 #endif
 
+    if (pairCut) {
+        // the sort filled the first a = sqrQshell entries of a Qshell^2
+        // buffer; keep only those (the full buffer is quadratic too)
+        const unsigned int npair = (unsigned int) gpu->gpu_cutoff->sqrQshell;
+        gpu_buffer_type<int2>* listed = new gpu_buffer_type<int2>(npair > 0 ? npair : 1u);
+        memcpy(listed->_hostData, gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData, sizeof(int2) * npair);
+        delete gpu->gpu_cutoff->sorted_YCutoffIJ;
+        gpu->gpu_cutoff->sorted_YCutoffIJ = listed;
+
+        // per listed pair a = (I,J), I = sorted_Q[.x], J = sorted_Q[.y]:
+        //   pairY[a]                                = YCutoff(I,J)
+        //   pairPrim[pairPrimOff[a] + JJJ*kprim(I) + III] = cutPrim(kstart(I)+III, kstart(J)+JJJ)
+        // the same element and index order as the dense reads in the kernels
+        const int* sQ = gpu->gpu_basis->sorted_Q->_hostData;
+        const int* kprimH = gpu->gpu_basis->kprim->_hostData;
+        const int* kstartH = gpu->gpu_basis->kstart->_hostData;
+        gpu->gpu_cutoff->pairY = new gpu_buffer_type<QUICKDouble>(npair > 0 ? npair : 1u);
+        gpu->gpu_cutoff->pairPrimOff = new gpu_buffer_type<QUICKULL>(npair + 1u);
+        QUICKULL nprimpair = 0;
+        for (unsigned int ip = 0; ip < npair; ip++) {
+            const int I = sQ[listed->_hostData[ip].x];
+            const int J = sQ[listed->_hostData[ip].y];
+            gpu->gpu_cutoff->pairY->_hostData[ip] = LOC2(YCutoff, I, J, gpu->nshell, gpu->nshell);
+            gpu->gpu_cutoff->pairPrimOff->_hostData[ip] = nprimpair;
+            nprimpair += (QUICKULL) kprimH[I] * (QUICKULL) kprimH[J];
+        }
+        gpu->gpu_cutoff->pairPrimOff->_hostData[npair] = nprimpair;
+        if (nprimpair > (QUICKULL) 0xFFFFFFFFu) {
+            fprintf(stderr, "GPUPAIRCUT: %llu primitive pairs exceed the buffer size limit\n",
+                    (unsigned long long) nprimpair);
+            exit(1);
+        }
+        gpu->gpu_cutoff->pairPrim = new gpu_buffer_type<QUICKDouble>(
+                (unsigned int) (nprimpair > 0 ? nprimpair : 1));
+        for (unsigned int ip = 0; ip < npair; ip++) {
+            const int I = sQ[listed->_hostData[ip].x];
+            const int J = sQ[listed->_hostData[ip].y];
+            const QUICKULL off = gpu->gpu_cutoff->pairPrimOff->_hostData[ip];
+            for (int JJJ = 0; JJJ < kprimH[J]; JJJ++) {
+                for (int III = 0; III < kprimH[I]; III++) {
+                    gpu->gpu_cutoff->pairPrim->_hostData[off + (QUICKULL) JJJ * kprimH[I] + III]
+                        = LOC2(cutPrim, kstartH[I] - 1 + III, kstartH[J] - 1 + JJJ, gpu->jbasis, gpu->jbasis);
+                }
+            }
+        }
+        gpu->gpu_cutoff->pairY->Upload();
+        gpu->gpu_cutoff->pairPrimOff->Upload();
+        gpu->gpu_cutoff->pairPrim->Upload();
+        gpu->gpu_sim.pairY = gpu->gpu_cutoff->pairY->_devData;
+        gpu->gpu_sim.pairPrimOff = gpu->gpu_cutoff->pairPrimOff->_devData;
+        gpu->gpu_sim.pairPrim = gpu->gpu_cutoff->pairPrim->_devData;
+        gpu->gpu_sim.YCutoff = NULL;
+        gpu->gpu_sim.cutPrim = NULL;
+    } else {
+        gpu->gpu_cutoff->pairY = NULL;
+        gpu->gpu_cutoff->pairPrimOff = NULL;
+        gpu->gpu_cutoff->pairPrim = NULL;
+        gpu->gpu_sim.pairY = NULL;
+        gpu->gpu_sim.pairPrimOff = NULL;
+        gpu->gpu_sim.pairPrim = NULL;
+        gpu->gpu_sim.YCutoff = gpu->gpu_cutoff->YCutoff->_devData;
+        gpu->gpu_sim.cutPrim = gpu->gpu_cutoff->cutPrim->_devData;
+    }
     gpu->gpu_cutoff->sorted_YCutoffIJ->Upload();
     gpu->gpu_sim.sqrQshell = gpu->gpu_cutoff->sqrQshell;
-    gpu->gpu_sim.YCutoff = gpu->gpu_cutoff->YCutoff->_devData;
-    gpu->gpu_sim.cutPrim = gpu->gpu_cutoff->cutPrim->_devData;
     gpu->gpu_sim.sorted_YCutoffIJ = gpu->gpu_cutoff->sorted_YCutoffIJ->_devData;
 
 #if defined(MPIV_GPU)
@@ -1754,6 +1832,22 @@ extern "C" void gpu_get_use_compact_o_(bool* flag)
 //  caller of gpu_upload_basis never calls this, so gpu->onTheFly stays at
 //  its gpu_setup_ default of false and behavior is unchanged for them.
 //-----------------------------------------------
+//-----------------------------------------------
+//  GPUPAIRCUT (quick_method%gpuPairCut, gate gpu_pair_cutoffs() in
+//  quick_basis_module): the next gpu_upload_cutoff_matrix_ keeps the Schwarz
+//  bound and the primitive-pair cutoffs per listed shell pair only, and does
+//  not put the dense nshell^2 YCutoff and jbasis^2 cutPrim on the GPU.
+//  One-shot: consumed (reset) by gpu_upload_cutoff_matrix_, so every other
+//  caller keeps the dense tables.
+//-----------------------------------------------
+extern "C" void gpu_upload_paircut_(bool* pairCut)
+{
+    PRINTDEBUG("BEGIN TO UPLOAD PAIRCUT FLAG");
+    gpu->pairCut = (*pairCut != 0);
+    PRINTDEBUG("COMPLETE UPLOADING PAIRCUT FLAG");
+}
+
+
 extern "C" void gpu_upload_onthefly_(bool* onTheFly)
 {
     PRINTDEBUG("BEGIN TO UPLOAD ONTHEFLY FLAG");
@@ -3298,6 +3392,9 @@ extern "C" void gpu_cleanup_()
     SAFE_DELETE(gpu->gpu_cutoff->sorted_YCutoffIJ);
     SAFE_DELETE(gpu->gpu_cutoff->YCutoff);
     SAFE_DELETE(gpu->gpu_cutoff->cutPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->pairY);
+    SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
+    SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
     SAFE_DELETE(gpu->gpu_cutoff->dcConnect);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisCount);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisList);
@@ -3364,6 +3461,9 @@ extern "C" void gpu_cleanup_fragment_()
     SAFE_DELETE(gpu->gpu_cutoff->sorted_YCutoffIJ);
     SAFE_DELETE(gpu->gpu_cutoff->YCutoff);
     SAFE_DELETE(gpu->gpu_cutoff->cutPrim);
+    SAFE_DELETE(gpu->gpu_cutoff->pairY);
+    SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
+    SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
     SAFE_DELETE(gpu->gpu_cutoff->dcConnect);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisCount);
     SAFE_DELETE(gpu->gpu_cutoff->fragBasisList);
@@ -3622,6 +3722,9 @@ extern "C" void gpu_addint_(QUICKDouble* o, int* intindex, char* intFileName)
     delete gpu->gpu_cutoff->sorted_YCutoffIJ;
     delete gpu->gpu_cutoff->YCutoff;
     delete gpu->gpu_cutoff->cutPrim;
+    SAFE_DELETE(gpu->gpu_cutoff->pairY);
+    SAFE_DELETE(gpu->gpu_cutoff->pairPrimOff);
+    SAFE_DELETE(gpu->gpu_cutoff->pairPrim);
     delete gpu->gpu_cutoff->dcConnect;
 #if defined(USE_LEGACY_ATOMICS)
     delete gpu->gpu_calculated->oULL;

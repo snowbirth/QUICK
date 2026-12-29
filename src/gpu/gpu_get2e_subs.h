@@ -237,6 +237,7 @@ __device__ static inline void iclass_spdf10
 #endif
       (const int I, const int J, const int K, const int L,
        const unsigned int II, const unsigned int JJ, const unsigned int KK, const unsigned int LL,
+       const QUICKULL PAB, const QUICKULL PCD,
        const QUICKDouble DNMax, QUICKDouble * const YVerticalTemp, QUICKDouble * const store)
 {
     QUICKDouble temp;
@@ -322,7 +323,11 @@ __device__ static inline void iclass_spdf10
          X1 is the contracted coeffecient, which is pre-calcuated in CPU stage as well.
          cutoffprim is used to cut too small prim gaussian function when bring density matrix into consideration.
          */
-        QUICKDouble cutoffPrim = DNMax * LOC2(devSim.cutPrim, kStartI + III, kStartJ + JJJ, devSim.jbasis, devSim.jbasis);
+        // primitive-pair cutoff of the bra: per listed pair with GPUPAIRCUT
+        // (pairPrim, block of pair PAB in the same III/JJJ order), else dense
+        QUICKDouble cutoffPrim = DNMax * ((devSim.pairPrim != NULL)
+                ? devSim.pairPrim[devSim.pairPrimOff[PAB] + (QUICKULL) JJJ * kPrimI + III]
+                : LOC2(devSim.cutPrim, kStartI + III, kStartJ + JJJ, devSim.jbasis, devSim.jbasis));
         QUICKDouble X1;
         if (devSim.Xcoeff != NULL) {
             X1 = LOC4(devSim.Xcoeff, kStartI + III, kStartJ + JJJ, I - devSim.Qstart[II], J - devSim.Qstart[JJ],
@@ -335,7 +340,10 @@ __device__ static inline void iclass_spdf10
             int LLL = (int) (j / kPrimK);
             int KKK = (int) (j - kPrimK * LLL);
             
-            if (cutoffPrim * LOC2(devSim.cutPrim, kStartK + KKK, kStartL + LLL, devSim.jbasis, devSim.jbasis) > devSim.primLimit) {
+            const QUICKDouble cutPrimKL = (devSim.pairPrim != NULL)
+                ? devSim.pairPrim[devSim.pairPrimOff[PCD] + (QUICKULL) LLL * kPrimK + KKK]
+                : LOC2(devSim.cutPrim, kStartK + KKK, kStartL + LLL, devSim.jbasis, devSim.jbasis);
+            if (cutoffPrim * cutPrimKL > devSim.primLimit) {
                 /*
                  CD = expo(L)+expo(K)
                  ABCD = 1/ (AB + CD) = 1 / (expo(I)+expo(J)+expo(K)+expo(L))
@@ -1078,126 +1086,129 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
                     && (val_kk_ll * val_ii_jj * DNMax) > devSim.integralCutoff) {
 
 #else
-            if (cfmm_keep && (LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell))
-                    > devSim.integralCutoff
-                && (LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell) * DNMax)
-                    > devSim.integralCutoff) {
+            // Schwarz bound of the quartet: per listed pair with GPUPAIRCUT
+            // (pairY), else from the dense nshell^2 table (same values)
+            const QUICKDouble schwarz_klij = (devSim.pairY != NULL)
+                ? devSim.pairY[b] * devSim.pairY[a]
+                : LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell);
+            if (cfmm_keep && schwarz_klij > devSim.integralCutoff
+                && (schwarz_klij * DNMax) > devSim.integralCutoff) {
 #endif
 #if defined(OSHELL)
   #if defined(int_sp)
-                iclass_oshell_sp(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                iclass_oshell_sp(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                         devSim.YVerticalTemp + offside, devSim.store + offside);
   #elif defined(int_spd)
-                iclass_oshell_spd(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                iclass_oshell_spd(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                         devSim.YVerticalTemp + offside, devSim.store + offside);
   #elif defined(int_spdf)
                 if ((kkk + lll) <= 6 && (kkk + lll) > 4) {
-                    iclass_oshell_spdf(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf2)
                 if ((iii + jjj) > 4 && (iii + jjj) <= 6 ) {
-                    iclass_oshell_spdf2(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf2(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf3)
                 if ((iii + jjj) >= 5 && (iii + jjj) <= 6 && (kkk + lll) <= 6 && (kkk + lll) >= 5) {
-                    iclass_oshell_spdf3(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf3(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf4)
                 if ((iii + jjj) == 6 && (kkk + lll) <= 6 && (kkk + lll) >= 5) {
-                    iclass_oshell_spdf4(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf4(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf5)
                 if ((kkk + lll) == 6 && (iii + jjj) >= 4 && (iii + jjj) <= 6) {
-                    iclass_oshell_spdf5(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf5(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf6)
                 if ((iii + jjj) == 6 && (kkk + lll) <= 6 && (kkk + lll) >= 4) {
-                    iclass_oshell_spdf6(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf6(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf7)
                 if ((iii + jjj) >= 5 && (iii + jjj) <= 6 && (kkk + lll) == 6) {
-                    iclass_oshell_spdf7(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf7(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf8)
                 if ((iii + jjj) == 6 && (kkk + lll) == 6) {
-                    iclass_oshell_spdf8(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf8(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf9)
                 if ((iii + jjj) == 6 && (kkk + lll) == 6) {
-                    iclass_oshell_spdf9(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf9(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf10)
                 if ((iii + jjj) == 6 && (kkk + lll) == 6) {
-                    iclass_oshell_spdf10(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_oshell_spdf10(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #endif
 #else          
   #if defined(int_sp)
                 if (call_iclass(iii, jjj, kkk, lll, ii, jj, kk, ll))
-                    iclass_sp(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_sp(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
   #elif defined(int_spd)
                 if (call_iclass(iii, jjj, kkk, lll, ii, jj, kk, ll))
-                    iclass_spd(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spd(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
   #elif defined(int_spdf)
                 if ((kkk + lll) <= 6 && (kkk + lll) > 4) {
-                    iclass_spdf(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf2)
                 if ((iii + jjj) > 4 && (iii + jjj) <= 6 ) {
-                    iclass_spdf2(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf2(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf3)
                 if ((iii + jjj) >= 5 && (iii + jjj) <= 6 && (kkk + lll) <= 6 && (kkk + lll) >= 5) {
-                    iclass_spdf3(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf3(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf4)
                 if ((iii + jjj) == 6 && (kkk + lll) <= 6 && (kkk + lll) >= 5) {
-                    iclass_spdf4(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf4(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf5)
                 if ((kkk + lll) == 6 && (iii + jjj) >= 4 && (iii + jjj) <= 6) {
-                    iclass_spdf5(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf5(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf6)
                 if ((iii + jjj) == 6 && (kkk + lll) <= 6 && (kkk + lll) >= 4) {
-                    iclass_spdf6(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf6(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf7)
                 if ((iii + jjj) >= 5 && (iii + jjj) <= 6 && (kkk + lll) == 6) {
-                    iclass_spdf7(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf7(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf8)
                 if ((iii + jjj) == 6 && (kkk + lll) == 6) {
-                    iclass_spdf8(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf8(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf9)
                 if ((iii + jjj) == 6 && (kkk + lll) == 6) {
-                    iclass_spdf9(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf9(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #elif defined(int_spdf10)
                 if ((iii + jjj) == 6 && (kkk + lll) == 6) {
-                    iclass_spdf10(iii, jjj, kkk, lll, ii, jj, kk, ll, DNMax,
+                    iclass_spdf10(iii, jjj, kkk, lll, ii, jj, kk, ll, a, b, DNMax,
                             devSim.YVerticalTemp + offside, devSim.store + offside);
                 }
   #endif

@@ -93,6 +93,7 @@ module quick_method_module
         logical :: DIVCON = .false.    ! Div&Con
         logical :: DCMP2only = .false. ! Canonical HF and Div&Con for MP2 only
         logical :: gpuOnTheFly = .false. ! GPU on-the-fly AB/P/Xcoeff recompute for DnC (see quick_basis_module's gpu_eri_onthefly); opt-in, DnC-only
+        logical :: gpuPairCut = .false.  ! GPUPAIRCUT: per-pair Schwarz and primitive cutoffs on the GPU instead of the dense YCutoff/cutPrim (see quick_basis_module's gpu_pair_cutoffs); opt-in, DnC HF energies
         integer :: ifragbasis = 1      ! =2.residue basis,=1.atom basis(DEFUALT),=3 non-h atom basis
 
         ! this part is Div&Con options
@@ -305,6 +306,7 @@ module quick_method_module
             call MPI_BCAST(self%FMM,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%DIVCON,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%gpuOnTheFly,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%gpuPairCut,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%MFCC,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccdc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%fragxyz,1,mpi_logical,0,quick_comm,quick_mpi_error)
@@ -605,6 +607,7 @@ module quick_method_module
                     write(io,'(" = DIV AND CON ON ATOM BASIS (BY DEFAULT)")')
                 endif
                 if (self%gpuOnTheFly) write(io,'(" GPU ON-THE-FLY AB/P/XCOEFF RECOMPUTE ENABLED")')
+                if (self%gpuPairCut) write(io,'(" GPU PAIR CUTOFFS (GPUPAIRCUT): PER-PAIR SCHWARZ AND PRIMITIVE CUTOFFS")')
             endif
 
             if (self%DCMP2only) then
@@ -907,6 +910,7 @@ module quick_method_module
             if (found_keyword(keyWD,'NODIRECT'))      self%NODIRECT=.true.
 
             if (found_keyword(keyWD,'GPUONTHEFLY')) self%gpuOnTheFly=.true.
+            if (found_keyword(keyWD,'GPUPAIRCUT')) self%gpuPairCut=.true.
 
             if (found_keyword(keywd,'DIVCON')) then
                 self%divcon = .true.

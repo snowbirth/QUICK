@@ -51,7 +51,7 @@
     use quick_molsurface_module, only: generate_MKS_surfaces
 #if defined(GPU) || defined(MPIV_GPU)
     use quick_basis_module, only: quick_basis, aexp, cutprim, dcoeff, itype, &
-            jbasis, jshell, maxcontract, ncontract, nprim, nshell, Ycutoff, gpu_eri_onthefly
+            jbasis, jshell, maxcontract, ncontract, nprim, nshell, Ycutoff, gpu_eri_onthefly, gpu_pair_cutoffs
     use quick_molspec_module, only : xyz
     use quick_method_module, only: delete, upload
     use quick_divcon_module, only: DCConnect
@@ -72,6 +72,7 @@
     logical :: failed = .false.         ! flag to indicates SCF fail or OPT fail
 #if defined(GPU) || defined(MPIV_GPU)
     logical :: gpuOnTheFly              ! gpu_eri_onthefly(), passed to gpu_upload_onthefly
+    logical :: gpuPairCut               ! gpu_pair_cutoffs(), passed to gpu_upload_paircut
 #endif
     integer :: ierr                     ! return error info
     integer :: i,j,k
@@ -310,6 +311,9 @@
         quick_basis%ktype, quick_basis%kprim, quick_basis%kshell,quick_basis%Ksumtype, &
         quick_basis%Qnumber, quick_basis%Qstart, quick_basis%Qfinal, quick_basis%Qsbasis, quick_basis%Qfbasis, &
         quick_basis%gccoeff, quick_basis%cons, quick_basis%gcexpo, quick_basis%KLMN)
+      ! GPUPAIRCUT: per-pair cutoffs on the GPU instead of the dense tables
+      gpuPairCut = gpu_pair_cutoffs()
+      call gpu_upload_paircut(gpuPairCut)
       call gpu_upload_cutoff_matrix(Ycutoff, cutPrim)
       if (quick_method%DIVCON .or. quick_method%DCMP2only) call gpu_upload_dcconnect(DCConnect)
       call gpu_upload_oei(quick_molspec%nExtAtom, quick_molspec%extxyz, quick_molspec%extchg, ierr)

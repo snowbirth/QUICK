@@ -411,6 +411,35 @@ contains
    end function gpu_eri_onthefly
 
 
+   ! TRUE when the GPU two-electron kernels should read the Schwarz bound and
+   ! the primitive-pair cutoffs per listed shell pair (gpu_upload_paircut,
+   ! gpu.cu) instead of the dense nshell^2 Ycutoff and jbasis^2 cutprim on
+   ! the GPU. Opt-in (keyword GPUPAIRCUT) and limited to the path the
+   ! per-pair tables serve: divide and conquer HF single-point energies.
+   ! The gradient, MP2 and stored-integral (NODIRECT) kernels still read the
+   ! dense tables, so those jobs keep them. The host arrays are unchanged.
+   ! QUICK_GPUPAIRCUT=1 (environment) does the same as the keyword, so the
+   ! existing GPU DnC tests can be run with it unchanged.
+   logical function gpu_pair_cutoffs()
+      use quick_method_module, only: quick_method
+      implicit none
+      integer :: stat, v
+      character(len=8) :: sval
+      logical :: on
+
+      on = quick_method%gpuPairCut
+      call get_environment_variable('QUICK_GPUPAIRCUT', sval, status=stat)
+      if (stat == 0) then
+         read(sval, *, iostat=stat) v
+         if (stat == 0) on = on .or. (v /= 0)
+      endif
+      gpu_pair_cutoffs = quick_method%DIVCON .and. on .and. quick_method%HF &
+            .and. (.not. quick_method%MP2) .and. (.not. quick_method%DCMP2only) &
+            .and. (.not. quick_method%grad) .and. (.not. quick_method%opt) &
+            .and. (.not. quick_method%freq) .and. (.not. quick_method%nodirect)
+   end function gpu_pair_cutoffs
+
+
    ! On-the-fly equivalents of Apri/Ppri and Xcoeff, used in place of the
    ! dense jbasis^2 table lookups -- inside cshell/oshell and
    ! iclass_cshell/iclass_oshell (src/modules/include/eri.fh), and inside

@@ -87,6 +87,12 @@ struct gpu_cutoff_type {
     gpu_buffer_type<QUICKDouble> *cutMatrix;
     gpu_buffer_type<QUICKDouble> *YCutoff;
     gpu_buffer_type<QUICKDouble> *cutPrim;
+    // GPUPAIRCUT: Schwarz bound and primitive-pair cutoffs per listed
+    // shell pair (sorted_YCutoffIJ), instead of the dense nshell^2 YCutoff
+    // and jbasis^2 cutPrim (both NULL then); NULL otherwise
+    gpu_buffer_type<QUICKDouble> *pairY;
+    gpu_buffer_type<QUICKULL> *pairPrimOff;
+    gpu_buffer_type<QUICKDouble> *pairPrim;
 
     // DnC fragment-connectivity flags (jshell x jshell), NULL for non-DnC jobs
     gpu_buffer_type<int> *dcConnect;
@@ -376,6 +382,12 @@ struct gpu_simulation_type {
     unsigned int *cfmm_near;
     QUICKDouble *YCutoff;
     QUICKDouble *cutPrim;
+    // GPUPAIRCUT (NULL otherwise): pairY[a] = YCutoff of listed pair a;
+    // pairPrim[pairPrimOff[a] + JJJ*kprim(I) + III] = cutPrim of its
+    // primitive pair (III of shell I, JJJ of shell J), a = (I,J)
+    QUICKDouble *pairY;
+    QUICKULL *pairPrimOff;
+    QUICKDouble *pairPrim;
     int *dcConnect; // NULL for non-DnC jobs; jshell x jshell fragment-connectivity flags
     QUICKDouble integralCutoff;
     QUICKDouble coreIntegralCutoff;
@@ -528,6 +540,8 @@ struct gpu_type {
     // every other caller of gpu_upload_basis_ keeps the dense expoSum/
     // weightedCenterX/Y/Z table (today's unchanged behavior).
     bool onTheFly;
+    // one-shot GPUPAIRCUT flag for the next gpu_upload_cutoff_matrix_ (gpu_upload_paircut_)
+    bool pairCut;
 
     gpu_buffer_type<int> *iattype;
     gpu_buffer_type<QUICKDouble> *xyz;

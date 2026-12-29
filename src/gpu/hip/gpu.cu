@@ -648,6 +648,13 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_cutoff->cutMatrix = NULL;
     gpu->gpu_cutoff->YCutoff = NULL;
     gpu->gpu_cutoff->cutPrim = NULL;
+    // GPUPAIRCUT is CUDA-only for now: the per-pair tables stay NULL on HIP
+    gpu->gpu_cutoff->pairY = NULL;
+    gpu->gpu_cutoff->pairPrimOff = NULL;
+    gpu->gpu_cutoff->pairPrim = NULL;
+    gpu->gpu_sim.pairY = NULL;
+    gpu->gpu_sim.pairPrimOff = NULL;
+    gpu->gpu_sim.pairPrim = NULL;
     gpu->gpu_sim.dcConnect = NULL; // CUDA-only for now; see gpu_type.h's dcConnect comment
     gpu->gpu_cutoff->integralCutoff = 0.0;
     gpu->gpu_cutoff->coreIntegralCutoff = 0.0;
@@ -1558,6 +1565,13 @@ extern "C" void gpu_upload_dcconnect_(int* dcConnect)
 //  no-op stub; the shared expoSum/weightedCenterX/Y/Z table stays always
 //  allocated on HIP regardless, so the value is simply ignored.
 //-----------------------------------------------
+// GPUPAIRCUT is CUDA-only for now: HIP keeps the dense YCutoff/cutPrim
+extern "C" void gpu_upload_paircut_(bool* pairCut)
+{
+    (void) pairCut;
+}
+
+
 extern "C" void gpu_upload_onthefly_(bool* onTheFly)
 {
     PRINTDEBUG("BEGIN TO UPLOAD ONTHEFLY FLAG (HIP no-op)");
