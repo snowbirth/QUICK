@@ -104,6 +104,12 @@ struct gpu_cutoff_type {
     gpu_buffer_type<int> *patShellFirst;
     gpu_buffer_type<int> *patShellCount;
     gpu_buffer_type<QUICKDouble> *patDval;
+    // fast path of the pattern screening: one bit per ordered atom pair for
+    // the density pattern (patPbits) and the Fock pattern (patFbits), and the
+    // max |P| of each listed pair (pairPatP, refreshed every cycle)
+    gpu_buffer_type<unsigned int> *patPbits;
+    gpu_buffer_type<unsigned int> *patFbits;
+    gpu_buffer_type<QUICKDouble> *pairPatP;
     // GPUPAIRCUT (step 5): per primitive pair of each listed two-electron pair
     // (offsets pairPrimOff) and of each one-electron pair (offsets oeiPrimOff):
     // exponent sum, weighted centre and Xcoeff (resp. Xcoeff_oei) for the
@@ -427,6 +433,11 @@ struct gpu_simulation_type {
     int *patShellFirst;
     int *patShellCount;
     QUICKDouble *patDval;
+    // bit A*natom+C (0-based atoms) set: atom pair (A,C) on the density / Fock
+    // pattern; pairPatP[a]: max |P| of listed pair a (= cutMatrix of its shells)
+    unsigned int *patPbits;
+    unsigned int *patFbits;
+    QUICKDouble *pairPatP;
     // GPUPAIRCUT step 5 (NULL otherwise): value of primitive pair (III of shell I,
     // JJJ of shell J) of listed pair a at pairPrimOff[a] + JJJ*kprim(I) + III,
     // of one-electron pair idx at oeiPrimOff[idx] + JJJ*kprim(I) + III

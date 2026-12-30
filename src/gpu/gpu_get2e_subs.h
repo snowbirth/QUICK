@@ -1156,13 +1156,31 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
             // for quartets that pass the Schwarz test (same values and the
             // same products as the dense cutMatrix x dcConnect form above)
             if (pass_schwarz && devSim.patDval != NULL) {
-                QUICKDouble p_ij, f_ij, p_kl, f_kl, p_il, f_il, p_ik, f_ik, p_jk, f_jk, p_jl, f_jl;
-                dnc_pattern_pf(ii, jj, p_ij, f_ij);
-                dnc_pattern_pf(kk, ll, p_kl, f_kl);
-                dnc_pattern_pf(ii, ll, p_il, f_il);
-                dnc_pattern_pf(ii, kk, p_ik, f_ik);
-                dnc_pattern_pf(jj, kk, p_jk, f_jk);
-                dnc_pattern_pf(jj, ll, p_jl, f_jl);
+                // Fock-pattern flags from the atom-pair bits; max |P| of the two
+                // listed pairs from pairPatP; max |P| of a cross pair only when
+                // its atom pair is on the density pattern (bit), by a search --
+                // so distant quartets, whose cross pairs are all off the pattern,
+                // need no search. Same values as dnc_pattern_pf for every pair.
+                const unsigned long long nat = (unsigned long long) devSim.natom;
+                const unsigned long long Ai = (unsigned long long) (devSim.katom[ii] - 1);
+                const unsigned long long Aj = (unsigned long long) (devSim.katom[jj] - 1);
+                const unsigned long long Ak = (unsigned long long) (devSim.katom[kk] - 1);
+                const unsigned long long Al = (unsigned long long) (devSim.katom[ll] - 1);
+#define PAT_BIT(M, X, Y) ((((M)[((X) * nat + (Y)) >> 5]) >> (((X) * nat + (Y)) & 31)) & 1u)
+                const QUICKDouble f_ij = PAT_BIT(devSim.patFbits, Ai, Aj) ? 1.0 : 0.0;
+                const QUICKDouble f_kl = PAT_BIT(devSim.patFbits, Ak, Al) ? 1.0 : 0.0;
+                const QUICKDouble f_il = PAT_BIT(devSim.patFbits, Ai, Al) ? 1.0 : 0.0;
+                const QUICKDouble f_ik = PAT_BIT(devSim.patFbits, Ai, Ak) ? 1.0 : 0.0;
+                const QUICKDouble f_jk = PAT_BIT(devSim.patFbits, Aj, Ak) ? 1.0 : 0.0;
+                const QUICKDouble f_jl = PAT_BIT(devSim.patFbits, Aj, Al) ? 1.0 : 0.0;
+                const QUICKDouble p_ij = devSim.pairPatP[a];
+                const QUICKDouble p_kl = devSim.pairPatP[b];
+                QUICKDouble p_il = 0.0, p_ik = 0.0, p_jk = 0.0, p_jl = 0.0, fdum;
+                if (PAT_BIT(devSim.patPbits, Ai, Al)) dnc_pattern_pf(ii, ll, p_il, fdum);
+                if (PAT_BIT(devSim.patPbits, Ai, Ak)) dnc_pattern_pf(ii, kk, p_ik, fdum);
+                if (PAT_BIT(devSim.patPbits, Aj, Ak)) dnc_pattern_pf(jj, kk, p_jk, fdum);
+                if (PAT_BIT(devSim.patPbits, Aj, Al)) dnc_pattern_pf(jj, ll, p_jl, fdum);
+#undef PAT_BIT
                 DNMax = MAX(
                         MAX(4.0 * p_ij * f_kl, 4.0 * p_kl * f_ij),
                         MAX(MAX(p_il * f_jk, p_ik * f_jl),

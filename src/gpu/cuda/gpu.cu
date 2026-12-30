@@ -675,6 +675,12 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.oeiX = NULL;
     gpu->gpu_cutoff->oeiPrimOff = NULL;
     gpu->gpu_sim.oeiPrimOff = NULL;
+    gpu->gpu_cutoff->patPbits = NULL;
+    gpu->gpu_sim.patPbits = NULL;
+    gpu->gpu_cutoff->patFbits = NULL;
+    gpu->gpu_sim.patFbits = NULL;
+    gpu->gpu_cutoff->pairPatP = NULL;
+    gpu->gpu_sim.pairPatP = NULL;
     gpu->gpu_cutoff->patFRowPtr = NULL;
     gpu->gpu_cutoff->patFCol = NULL;
     gpu->gpu_cutoff->patFBlk = NULL;
@@ -2002,6 +2008,10 @@ extern "C" void gpu_get_use_compact_o_(bool* flag)
 //  gpu_upload_cutoff_ no longer uploads the dense cutMatrix.
 //  rowptr, col, shs, shf are 1-based (Fortran); blk is 0-based or -1.
 //-----------------------------------------------
+// dval position of the max |P| of every listed pair (-1: not on the density
+// pattern), host only; built by gpu_upload_dnc_pattern_
+static std::vector<long long> pat_pair_index;
+
 extern "C" void gpu_upload_dnc_pattern_(int* natom, int* rowptr, int* nF, int* col, long long* blk,
         int* shs, int* shf, long long* nval, int* accepted)
 {
@@ -2039,6 +2049,55 @@ extern "C" void gpu_upload_dnc_pattern_(int* natom, int* rowptr, int* nF, int* c
     gpu->gpu_sim.patShellFirst = gpu->gpu_cutoff->patShellFirst->_devData;
     gpu->gpu_sim.patShellCount = gpu->gpu_cutoff->patShellCount->_devData;
     gpu->gpu_sim.patDval = gpu->gpu_cutoff->patDval->_devData;
+
+    // fast path: atom-pair bit masks of the two patterns, so that most quartets
+    // (distant ones, with every cross pair off the density pattern) need no
+    // search, and the dval position of every listed pair, so that its max |P|
+    // is a plain array read (pairPatP, filled every cycle in
+    // gpu_upload_pattern_dval_). Needs the host copies of the pair list,
+    // sorted_Q and katom, which exist at this point (before gpu_upload_oei_).
+    {
+        const unsigned long long nbit = (unsigned long long) na * (unsigned long long) na;
+        const unsigned int nword = (unsigned int) ((nbit + 31ull) / 32ull);
+        gpu->gpu_cutoff->patPbits = new gpu_buffer_type<unsigned int>(nword > 0 ? nword : 1u);
+        gpu->gpu_cutoff->patFbits = new gpu_buffer_type<unsigned int>(nword > 0 ? nword : 1u);
+        for (int a = 0; a < na; a++) {
+            for (int k = rowptr[a] - 1; k < rowptr[a + 1] - 1; k++) {
+                const unsigned long long bit = (unsigned long long) a * na + (unsigned long long) (col[k] - 1);
+                gpu->gpu_cutoff->patFbits->_hostData[bit >> 5] |= (1u << (bit & 31));
+                if (blk[k] >= 0) gpu->gpu_cutoff->patPbits->_hostData[bit >> 5] |= (1u << (bit & 31));
+            }
+        }
+        gpu->gpu_cutoff->patPbits->Upload();
+        gpu->gpu_cutoff->patFbits->Upload();
+        gpu->gpu_sim.patPbits = gpu->gpu_cutoff->patPbits->_devData;
+        gpu->gpu_sim.patFbits = gpu->gpu_cutoff->patFbits->_devData;
+
+        const unsigned int npair = (unsigned int) gpu->gpu_cutoff->sqrQshell;
+        pat_pair_index.assign(npair, -1);
+        const int* fr = gpu->gpu_cutoff->patFRowPtr->_hostData;
+        const int* fc = gpu->gpu_cutoff->patFCol->_hostData;
+        const long long* fb = gpu->gpu_cutoff->patFBlk->_hostData;
+        const int* sf = gpu->gpu_cutoff->patShellFirst->_hostData;
+        const int* sc = gpu->gpu_cutoff->patShellCount->_hostData;
+        for (unsigned int ip = 0; ip < npair; ip++) {
+            const int X = gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[ip].x];
+            const int Y = gpu->gpu_basis->sorted_Q->_hostData[gpu->gpu_cutoff->sorted_YCutoffIJ->_hostData[ip].y];
+            const int A = gpu->gpu_basis->katom->_hostData[X] - 1;
+            const int C = gpu->gpu_basis->katom->_hostData[Y] - 1;
+            int lo = fr[A], hi = fr[A + 1] - 1;
+            while (lo <= hi) {          // the same search and index as dnc_pattern_pf
+                const int mid = (lo + hi) >> 1;
+                if (fc[mid] == C) {
+                    if (fb[mid] >= 0) pat_pair_index[ip] = fb[mid] + (long long) (Y - sf[C]) * sc[A] + (X - sf[A]);
+                    break;
+                }
+                if (fc[mid] < C) lo = mid + 1; else hi = mid - 1;
+            }
+        }
+        gpu->gpu_cutoff->pairPatP = new gpu_buffer_type<QUICKDouble>(npair > 0 ? npair : 1u);
+        gpu->gpu_sim.pairPatP = gpu->gpu_cutoff->pairPatP->_devData;
+    }
     *accepted = 1;
     PRINTDEBUG("COMPLETE UPLOADING DNC PATTERN");
 }
@@ -2054,6 +2113,15 @@ extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
     }
     memcpy(gpu->gpu_cutoff->patDval->_hostData, dval, sizeof(QUICKDouble) * (size_t) *n);
     gpu->gpu_cutoff->patDval->Upload();
+    // max |P| of every listed pair (its cutMatrix value), for the Coulomb arms
+    if (gpu->gpu_cutoff->pairPatP != NULL) {
+        const size_t npair = pat_pair_index.size();
+        for (size_t ip = 0; ip < npair; ip++) {
+            const long long o = pat_pair_index[ip];
+            gpu->gpu_cutoff->pairPatP->_hostData[ip] = (o >= 0) ? dval[o] : 0.0;
+        }
+        gpu->gpu_cutoff->pairPatP->Upload();
+    }
 }
 
 
@@ -3736,6 +3804,12 @@ extern "C" void gpu_cleanup_()
     gpu->gpu_sim.oeiX = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->oeiPrimOff);
     gpu->gpu_sim.oeiPrimOff = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->patPbits);
+    gpu->gpu_sim.patPbits = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->patFbits);
+    gpu->gpu_sim.patFbits = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPatP);
+    gpu->gpu_sim.pairPatP = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
@@ -3834,6 +3908,12 @@ extern "C" void gpu_cleanup_fragment_()
     gpu->gpu_sim.oeiX = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->oeiPrimOff);
     gpu->gpu_sim.oeiPrimOff = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->patPbits);
+    gpu->gpu_sim.patPbits = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->patFbits);
+    gpu->gpu_sim.patFbits = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPatP);
+    gpu->gpu_sim.pairPatP = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
@@ -4124,6 +4204,12 @@ extern "C" void gpu_addint_(QUICKDouble* o, int* intindex, char* intFileName)
     gpu->gpu_sim.oeiX = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->oeiPrimOff);
     gpu->gpu_sim.oeiPrimOff = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->patPbits);
+    gpu->gpu_sim.patPbits = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->patFbits);
+    gpu->gpu_sim.patFbits = NULL;
+    SAFE_DELETE(gpu->gpu_cutoff->pairPatP);
+    gpu->gpu_sim.pairPatP = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);

@@ -677,6 +677,12 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.oeiX = NULL;
     gpu->gpu_cutoff->oeiPrimOff = NULL;
     gpu->gpu_sim.oeiPrimOff = NULL;
+    gpu->gpu_cutoff->patPbits = NULL;
+    gpu->gpu_sim.patPbits = NULL;
+    gpu->gpu_cutoff->patFbits = NULL;
+    gpu->gpu_sim.patFbits = NULL;
+    gpu->gpu_cutoff->pairPatP = NULL;
+    gpu->gpu_sim.pairPatP = NULL;
     gpu->gpu_cutoff->patFRowPtr = NULL;
     gpu->gpu_cutoff->patFCol = NULL;
     gpu->gpu_cutoff->patFBlk = NULL;
