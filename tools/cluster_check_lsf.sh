@@ -176,6 +176,11 @@ if [ "$TOOLCHAIN" != gnu ]; then
   esac
   [ -n "${UCX_TLS:-}" ] && log "UCX: UCX_TLS=$UCX_TLS UCX_POSIX_USE_PROC_LINK=$UCX_POSIX_USE_PROC_LINK"
 fi
+# runtest appends to hidden per-build logs in the install folder and deletes
+# them only when a run ends normally; a crashed earlier run would otherwise
+# have its failures counted in this run's summary
+clear_runtest_leftovers() { rm -f "$I"/.quick.*.runtest.log "$I"/.quick.*.runtest-verbose.log "$I"/.quick.*.runtest.log.lock "$I"/.quick.runtest.summary.log; }
+clear_runtest_leftovers
 ./runtest $RT --full > "$TOP/check-$TAG.runtest.log" 2>&1
 log "regression suite:"
 grep -A9 "Test Summary" "$TOP/check-$TAG.runtest.log" >> "$SUM" || log "  (no summary - see check-$TAG.runtest.log)"
@@ -185,6 +190,7 @@ grep -A9 "Test Summary" "$TOP/check-$TAG.runtest.log" >> "$SUM" || log "  (no su
 case $KIND in
   cuda|cudampi)
     if [ "${PAIRCUT_SUITE:-1}" != 0 ]; then
+      clear_runtest_leftovers
       QUICK_GPUPAIRCUT=1 ./runtest $RT --full > "$TOP/check-$TAG.paircut.runtest.log" 2>&1
       log "regression suite with QUICK_GPUPAIRCUT=1 (per-pair GPU cutoffs for DnC HF energies):"
       grep -A9 "Test Summary" "$TOP/check-$TAG.paircut.runtest.log" >> "$SUM" || log "  (no summary - see check-$TAG.paircut.runtest.log)"
