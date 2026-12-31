@@ -17,6 +17,11 @@
 #   KIND=serial TOOLCHAIN=gnu bsub < tools/cluster_check_lsf.sh
 #   KIND=mpi    TOOLCHAIN=gnu bsub < tools/cluster_check_lsf.sh
 #
+# GPU builds with GNU compilers and a stand-alone CUDA toolkit (QUICK wants
+# CUDA <= 12.4.1 on A100/H100):
+#
+#   KIND=cuda TOOLCHAIN=gnu CUDA_HOME=/opt/share/cuda-12.4 bsub -gpu "num=1" < tools/cluster_check_lsf.sh
+#
 # bsub passes the submitting shell's environment, so KIND reaches the
 # job; options on the bsub command line override the #BSUB lines below
 # (for example -q for a CPU queue for serial and mpi). Each job writes
@@ -56,16 +61,21 @@ PATH=$(strip_conda "$PATH")
 LD_LIBRARY_PATH=$(strip_conda "${LD_LIBRARY_PATH:-}")
 export PATH LD_LIBRARY_PATH
 type module > /dev/null 2>&1 || source /etc/profile.d/modules.sh 2> /dev/null || true
-# TOOLCHAIN=gnu (CPU builds only): system gcc/gfortran, MPICH from the
-# cluster module and an external OpenBLAS, instead of the NVIDIA SDK.
+# TOOLCHAIN=gnu: system gcc/gfortran, MPICH from the cluster module and an
+# external OpenBLAS, instead of the NVIDIA SDK. For GPU builds also
+# CUDA_HOME=<toolkit folder> (e.g. /opt/share/cuda-12.4: QUICK supports
+# CUDA <= 12.4.1 on Hopper and older GPUs; later 12.x are slower there).
 TOOLCHAIN=${TOOLCHAIN:-nvhpc}
 if [ "$TOOLCHAIN" = gnu ]; then
-  case ${KIND:-serial} in cuda|cudampi) echo "TOOLCHAIN=gnu is for serial and mpi only"; exit 1 ;; esac
+  case ${KIND:-serial} in cuda|cudampi)
+    [ -n "${CUDA_HOME:-}" ] && [ -x "$CUDA_HOME/bin/nvcc" ] \
+      || { echo "TOOLCHAIN=gnu with KIND=${KIND} needs CUDA_HOME=<CUDA toolkit folder>"; exit 1; } ;;
+  esac
   GNU_MPI_MODULE=${GNU_MPI_MODULE:-mpi/mpich-x86_64}
   OPENBLAS_DIR=${OPENBLAS_DIR:-$HOME/local/lib}
-  [ "${KIND:-serial}" = mpi ] && module load "$GNU_MPI_MODULE"
+  case ${KIND:-serial} in mpi|cudampi) module load "$GNU_MPI_MODULE" ;; esac
   export LD_LIBRARY_PATH=$OPENBLAS_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-  NVHPC_MODULE="none ($( [ "${KIND:-serial}" = mpi ] && echo "$GNU_MPI_MODULE" ))"
+  NVHPC_MODULE="none ($(case ${KIND:-serial} in mpi|cudampi) echo "$GNU_MPI_MODULE" ;; esac))"
   : "${COMPILER_FAMILY:=GNU}" "${CC_BIN:=gcc}" "${CXX_BIN:=g++}" "${FC_BIN:=gfortran}"
 else
   module use "$HOME/nvhpc/modulefiles"
@@ -102,8 +112,14 @@ OPTS=(-DCOMPILER=$COMPILER_FAMILY -DCMAKE_BUILD_TYPE=RELEASE -DENABLEF=FALSE
       -DCMAKE_INSTALL_PREFIX=$I)
 if [ "$TOOLCHAIN" = gnu ]; then
   OB=$(ls "$OPENBLAS_DIR"/libopenblas.so 2>/dev/null || ls "$OPENBLAS_DIR"/libopenblas*.so* 2>/dev/null | head -1)
-  [ -n "$OB" ] || { log "OpenBLAS not found in $OPENBLAS_DIR"; exit 1; }
-  OPTS+=(-DFORCE_EXTERNAL_LIBS="blas;lapack" -DTRUST_SYSTEM_LIBS=TRUE -DBLAS_LIBRARIES=$OB -DLAPACK_LIBRARIES=$OB)
+  if [ -n "$OB" ]; then
+    OPTS+=(-DFORCE_EXTERNAL_LIBS="blas;lapack" -DTRUST_SYSTEM_LIBS=TRUE -DBLAS_LIBRARIES=$OB -DLAPACK_LIBRARIES=$OB)
+  else
+    case $KIND in
+      cuda|cudampi) log "OpenBLAS not found in $OPENBLAS_DIR: QUICK's own BLAS/LAPACK on the CPU side" ;;
+      *) log "OpenBLAS not found in $OPENBLAS_DIR"; exit 1 ;;
+    esac
+  fi
 fi
 # The SDK keeps cuBLAS/cuSOLVER in math_libs/, not in the CUDA folder, so
 # CMake does not find them on its own. QUICK supports CUDA <= 13.2; the
@@ -111,9 +127,16 @@ fi
 # Override with CUDA_VER=13.0 etc.
 CUDA_OPTS=()
 case $KIND in cuda|cudampi)
-  NVROOT=${NVHPC_ROOT:-$(dirname "$(dirname "$(dirname "$(command -v nvfortran)")")")}
-  CUDA_VER=${CUDA_VER:-$(ls "$NVROOT/cuda" | grep '^12\.' | sort -V | tail -1)}
-  CUDA_DIR=$NVROOT/cuda/$CUDA_VER
+  if [ "$TOOLCHAIN" = gnu ]; then
+    # a stand-alone toolkit: cuBLAS/cuSOLVER are in its lib64
+    CUDA_DIR=$CUDA_HOME
+    NVROOT=$CUDA_HOME
+    CUDA_VER=${CUDA_VER:-$("$CUDA_DIR/bin/nvcc" --version | sed -n 's/.*release \([0-9.]*\),.*/\1/p')}
+  else
+    NVROOT=${NVHPC_ROOT:-$(dirname "$(dirname "$(dirname "$(command -v nvfortran)")")")}
+    CUDA_VER=${CUDA_VER:-$(ls "$NVROOT/cuda" | grep '^12\.' | sort -V | tail -1)}
+    CUDA_DIR=$NVROOT/cuda/$CUDA_VER
+  fi
   # cuBLAS/cuSOLVER of the same CUDA major version; the SDK layout varies
   # (math_libs/12.9/..., math_libs/12/..., only libcublas.so.12, ...)
   findlib() {
