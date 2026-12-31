@@ -683,6 +683,22 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.patFbits = NULL;
     gpu->gpu_cutoff->pairPatP = NULL;
     gpu->gpu_sim.pairPatP = NULL;
+    gpu->gpu_cutoff->patO = NULL;
+    gpu->gpu_cutoff->patORank = NULL;
+    gpu->gpu_cutoff->patOOff = NULL;
+    gpu->gpu_cutoff->patBasAtom = NULL;
+    gpu->gpu_cutoff->patBasLocal = NULL;
+    gpu->gpu_cutoff->patAtomNbf = NULL;
+    gpu->gpu_cutoff->fragStart = NULL;
+    gpu->gpu_cutoff->fragGlobal = NULL;
+    gpu->gpu_sim.use_pattern_o = false;
+    gpu->gpu_sim.patOCheck = false;
+    gpu->gpu_sim.patO = NULL;
+    gpu->gpu_sim.patORank = NULL;
+    gpu->gpu_sim.patOOff = NULL;
+    gpu->gpu_sim.patBasAtom = NULL;
+    gpu->gpu_sim.patBasLocal = NULL;
+    gpu->gpu_sim.patAtomNbf = NULL;
     gpu->gpu_cutoff->patFRowPtr = NULL;
     gpu->gpu_cutoff->patFCol = NULL;
     gpu->gpu_cutoff->patFBlk = NULL;
@@ -1627,6 +1643,19 @@ extern "C" void gpu_upload_dnc_pattern_(int* natom, int* rowptr, int* nF, int* c
 extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
 {
     (void) dval; (void) n;
+}
+
+// the Fock-pattern operator needs the DnC patterns, which HIP declines
+extern "C" void gpu_upload_pattern_o_(int* nbasis, int* ao_atom, long long* nvalO, long long* ncompact)
+{
+    (void) nbasis; (void) ao_atom;
+    *nvalO = 0;
+    *ncompact = 0;
+}
+
+void pattern_o_gather(const char* which)
+{
+    (void) which;
 }
 
 // GPUPAIRCUT is CUDA-only for now: HIP keeps the dense YCutoff/cutPrim

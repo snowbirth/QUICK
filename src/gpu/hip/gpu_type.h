@@ -103,6 +103,16 @@ struct gpu_cutoff_type {
     gpu_buffer_type<unsigned int> *patPbits;
     gpu_buffer_type<unsigned int> *patFbits;
     gpu_buffer_type<QUICKDouble> *pairPatP;
+    // GPUPAIRCUT with compact-O: the operator on the Fock pattern (gpu_pattern_o.h);
+    // NULL otherwise
+    gpu_buffer_type<QUICKDouble> *patO;
+    gpu_buffer_type<unsigned int> *patORank;
+    gpu_buffer_type<long long> *patOOff;
+    gpu_buffer_type<int> *patBasAtom;
+    gpu_buffer_type<int> *patBasLocal;
+    gpu_buffer_type<int> *patAtomNbf;
+    gpu_buffer_type<int> *fragStart;
+    gpu_buffer_type<int> *fragGlobal;
     // GPUPAIRCUT (step 5): per primitive pair of each listed two-electron pair
     // (offsets pairPrimOff) and of each one-electron pair (offsets oeiPrimOff):
     // exponent sum, weighted centre and Xcoeff (resp. Xcoeff_oei) for the
@@ -402,6 +412,17 @@ struct gpu_simulation_type {
     unsigned int *patPbits;
     unsigned int *patFbits;
     QUICKDouble *pairPatP;
+    // GPUPAIRCUT with compact-O (gpu_pattern_o.h): the kernels add each operator
+    // contribution once, to its Fock-pattern slot in patO, instead of to every
+    // subsystem block; patOCheck: also to the blocks, for QUICK_PATTERN_O_CHECK
+    bool use_pattern_o;
+    bool patOCheck;
+    QUICKDouble *patO;
+    unsigned int *patORank;
+    long long *patOOff;
+    int *patBasAtom;
+    int *patBasLocal;
+    int *patAtomNbf;
     // GPUPAIRCUT step 5 (NULL otherwise): value of primitive pair (III of shell I,
     // JJJ of shell J) of listed pair a at pairPrimOff[a] + JJJ*kprim(I) + III,
     // of one-electron pair idx at oeiPrimOff[idx] + JJJ*kprim(I) + III

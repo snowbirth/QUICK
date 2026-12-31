@@ -233,6 +233,22 @@ QUICK_GPUPAIRCUT_DENSEP=1 $RUN paircutd.in > paircutd.log 2>&1
 QUICK_SCREEN_CHECK=1 $RUN paircutck.in > paircutck.log 2>&1
 QUICK_CFMM_OVERLAP=1 $RUN cfmmov.in > cfmmov.log 2>&1
 QUICK_CFMM_STATS=1 $RUN cfmmst.in > cfmmst.log 2>&1
+# compact-O (DENSDIIS: the subsystem blocks of the operator on the GPU; no
+# suite test uses DnC with DENSDIIS): with GPUPAIRCUT the kernels write the
+# operator once on the Fock pattern (pato), against the old per-block writes
+# (patoold, QUICK_PATTERN_O=0), the dense operator (patodense,
+# QUICK_COMPACT_O=0), both writes compared every gather (patock,
+# QUICK_PATTERN_O_CHECK=1), and with CFMM (patocf, patocfold)
+sed '1s/$/ DENSDIIS GPUPAIRCUT/' "$G" > pato.in
+for n in patoold patodense patock; do cp pato.in $n.in; done
+sed '1s/$/ DENSDIIS CFMM GPUPAIRCUT/' "$G" > patocf.in
+cp patocf.in patocfold.in
+$RUN pato.in > pato.log 2>&1
+QUICK_PATTERN_O=0 $RUN patoold.in > patoold.log 2>&1
+QUICK_COMPACT_O=0 $RUN patodense.in > patodense.log 2>&1
+QUICK_PATTERN_O_CHECK=1 $RUN patock.in > patock.log 2>&1
+$RUN patocf.in > patocf.log 2>&1
+QUICK_PATTERN_O=0 $RUN patocfold.in > patocfold.log 2>&1
 REF=$(grep 'TOTAL ENERGY' "$TOP/test/saved/ene_gly6_rhf_sto3g_divcon_atom.out" | awk '{print $NF}')
 log "smoke test (gly6 DnC, reference $REF):"
 for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc paircutd paircutck; do
@@ -245,4 +261,13 @@ log "  paircut: $(grep -m1 'DnC PAIR SCREENING' paircut.out)"
 log "  paircutck, largest pattern-vs-cutmatrix difference over the cycles: $(grep 'PAIR SCREENING CHECK' paircutck.out | sed 's/.*cutmatrix| = *\([0-9.E+-]*\),.*/\1/' | sort -g | tail -1)" \
     "($(grep -c 'PAIR SCREENING CHECK' paircutck.out) checks; Fock-pattern disagreements: $(grep 'PAIR SCREENING CHECK' paircutck.out | sed 's/.*disagree = *\([0-9]*\),.*/\1/' | sort -n | tail -1))"
 log "  cfmmst, last cycle: $(grep '^ CFMM STATS' cfmmst.out | tail -1 | sed 's/; exchange bound.*//')"
+log "compact-O / pattern O (gly6 DnC DENSDIIS; E must agree to ~1e-9 within pato..patock and within patocf/patocfold; CPU DENSDIIS gives -1299.501837953, ~6e-6 from the Fock-DIIS reference):"
+for n in pato patoold patodense patock patocf patocfold; do
+  log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
+      "  cycles=$(grep -c '^|  *[0-9][0-9]*  *-[0-9]' $n.out)  pattern-O line: $(grep -c 'operator on the Fock pattern' $n.out)" \
+      "  compact-O on: $(grep -c 'GPUUseCompactO=T' $n.out)  compact-O off by env: $(grep -c 'compact-O disabled' $n.log)"
+done
+log "  pato: $(grep -m1 'operator on the Fock pattern' pato.out)"
+log "  patock, largest pattern-vs-block difference over all gathers: $(grep 'PATTERN O CHECK' patock.log | sed 's/.*max |diff| = *\([0-9.e+-]*\),.*/\1/' | sort -g | tail -1)" \
+    "($(grep -c 'PATTERN O CHECK' patock.log) gathers; largest |O|: $(grep 'PATTERN O CHECK' patock.log | sed 's/.*max |O| = *\([0-9.e+-]*\) .*/\1/' | sort -g | tail -1))"
 log "done $(date)"

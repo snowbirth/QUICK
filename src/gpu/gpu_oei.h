@@ -22,6 +22,7 @@
 #undef FMT_NAME
 #define FMT_NAME FmT
 #include "gpu_fmt.h"
+#include "gpu_pattern_o.h"
 
 /*
  On-the-fly replacement for the expoSum/weightedCenterX/Y/Z (Zeta/P) lookup
@@ -111,6 +112,20 @@ __device__ static inline void OEI_ATOMIC_ADD_O(const int row, const int col, con
     if (!devSim.use_compact_o) {
         atomicAdd(&LOC2(devSim.o, row, col, devSim.nbasis, devSim.nbasis), val);
         return;
+    }
+
+    // GPUPAIRCUT: once, to the element's slot on the Fock pattern; the
+    // subsystem blocks are filled from it after the kernel (gpu_pattern_o.h).
+    // With QUICK_PATTERN_O_CHECK=1 also to the blocks below, for comparison.
+    if (devSim.use_pattern_o) {
+        const long long s = pattern_o_slot(row, col, devSim.patBasAtom, devSim.patBasLocal, devSim.patAtomNbf,
+                devSim.patFbits, devSim.patORank, devSim.patOOff, (unsigned long long) devSim.natom);
+        if (s >= 0) {
+            atomicAdd(&devSim.patO[s], val);
+        }
+        if (!devSim.patOCheck) {
+            return;
+        }
     }
 
     int nfr = devSim.fragBasisCount[row];

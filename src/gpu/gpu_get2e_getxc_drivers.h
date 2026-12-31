@@ -112,6 +112,9 @@ extern "C" void gpu_get_cshell_eri_(bool *deltaO, QUICKDouble* o)
         }
     }
     } else {
+        // GPUPAIRCUT: the kernel wrote the operator on the Fock pattern;
+        // fill the subsystem blocks from it first (no-op otherwise)
+        pattern_o_gather("2e");
         COMPACT_O_TRACE("gpu_get_cshell_eri_: about to download oCompact");
         gpu->gpu_calculated->oCompact->Download();
         COMPACT_O_TRACE("gpu_get_cshell_eri_: oCompact downloaded");
@@ -451,6 +454,7 @@ extern "C" void gpu_get_oei_(QUICKDouble* o)
         // assignment and not by summation, or every shared element is counted
         // once per fragment that holds it. GatherCompactO already does exactly
         // that, and is the routine the two-electron path has been using.
+        pattern_o_gather("1e");
         COMPACT_O_TRACE("gpu_get_oei_: about to download oCompact");
         gpu->gpu_calculated->oCompact->Download();
         COMPACT_O_TRACE("gpu_get_oei_: oCompact downloaded");

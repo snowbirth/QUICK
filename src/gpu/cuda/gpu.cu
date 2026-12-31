@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include "gpu.h"
+#include "../gpu_pattern_o.h"
 #include "gpu_get2e_grad_ffff.h"
 #include "gpu_libxc.h"
 #if defined(MPIV_GPU)
@@ -681,6 +682,22 @@ extern "C" void gpu_setup_(int* natom, int* nbasis, int* nElec, int* imult, int*
     gpu->gpu_sim.patFbits = NULL;
     gpu->gpu_cutoff->pairPatP = NULL;
     gpu->gpu_sim.pairPatP = NULL;
+    gpu->gpu_cutoff->patO = NULL;
+    gpu->gpu_cutoff->patORank = NULL;
+    gpu->gpu_cutoff->patOOff = NULL;
+    gpu->gpu_cutoff->patBasAtom = NULL;
+    gpu->gpu_cutoff->patBasLocal = NULL;
+    gpu->gpu_cutoff->patAtomNbf = NULL;
+    gpu->gpu_cutoff->fragStart = NULL;
+    gpu->gpu_cutoff->fragGlobal = NULL;
+    gpu->gpu_sim.use_pattern_o = false;
+    gpu->gpu_sim.patOCheck = false;
+    gpu->gpu_sim.patO = NULL;
+    gpu->gpu_sim.patORank = NULL;
+    gpu->gpu_sim.patOOff = NULL;
+    gpu->gpu_sim.patBasAtom = NULL;
+    gpu->gpu_sim.patBasLocal = NULL;
+    gpu->gpu_sim.patAtomNbf = NULL;
     gpu->gpu_cutoff->patFRowPtr = NULL;
     gpu->gpu_cutoff->patFCol = NULL;
     gpu->gpu_cutoff->patFBlk = NULL;
@@ -2121,6 +2138,256 @@ extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
             gpu->gpu_cutoff->pairPatP->_hostData[ip] = (o >= 0) ? dval[o] : 0.0;
         }
         gpu->gpu_cutoff->pairPatP->Upload();
+    }
+}
+
+
+//-----------------------------------------------
+//  GPUPAIRCUT with compact-O: the operator on the Fock pattern ("pattern O",
+//  gpu_pattern_o.h). Set up once, after gpu_upload_dnc_pattern_ (needs its
+//  patF CSR and bit mask) and gpu_upload_fragmap_ (compact-O map). The
+//  kernels then add each contribution once, to patO; pattern_o_gather fills
+//  oCompact from patO before oCompact is downloaded, and zeroes patO.
+//  QUICK_PATTERN_O=0 keeps the old compact-O writes; QUICK_PATTERN_O_CHECK=1
+//  does both and reports the largest difference per gather.
+//-----------------------------------------------
+static void pattern_o_release()
+{
+    SAFE_DELETE(gpu->gpu_cutoff->patO);
+    SAFE_DELETE(gpu->gpu_cutoff->patORank);
+    SAFE_DELETE(gpu->gpu_cutoff->patOOff);
+    SAFE_DELETE(gpu->gpu_cutoff->patBasAtom);
+    SAFE_DELETE(gpu->gpu_cutoff->patBasLocal);
+    SAFE_DELETE(gpu->gpu_cutoff->patAtomNbf);
+    SAFE_DELETE(gpu->gpu_cutoff->fragStart);
+    SAFE_DELETE(gpu->gpu_cutoff->fragGlobal);
+    gpu->gpu_sim.use_pattern_o = false;
+    gpu->gpu_sim.patOCheck = false;
+    gpu->gpu_sim.patO = NULL;
+    gpu->gpu_sim.patORank = NULL;
+    gpu->gpu_sim.patOOff = NULL;
+    gpu->gpu_sim.patBasAtom = NULL;
+    gpu->gpu_sim.patBasLocal = NULL;
+    gpu->gpu_sim.patAtomNbf = NULL;
+}
+
+
+// nvalO: values of the pattern O (0: not used); ncompact: elements of the
+// subsystem blocks (oCompact), for the report
+extern "C" void gpu_upload_pattern_o_(int* p_nbasis, int* ao_atom, long long* nvalO, long long* ncompact)
+{
+    *nvalO = 0;
+    *ncompact = 0;
+    if (!gpu->gpu_sim.use_compact_o || gpu->gpu_cutoff->patFbits == NULL
+            || gpu->gpu_cutoff->fragBasisList == NULL) {
+        return;
+    }
+    {
+        const char* env = getenv("QUICK_PATTERN_O");
+        if (env != NULL && env[0] == '0') {
+            return;
+        }
+    }
+    pattern_o_release();
+
+    const int nbasis = *p_nbasis;
+    const int na = gpu->natom;
+    const int np = gpu->gpu_sim.fragNp;
+    const int maxOverlap = gpu->gpu_sim.fragMaxOverlap;
+    if (nbasis != gpu->nbasis) {
+        fprintf(stderr, "PATTERN O: basis size %d differs from the GPU's %d, not used\n", nbasis, gpu->nbasis);
+        return;
+    }
+
+    // atoms of the basis functions: QUICK numbers them atom by atom
+    std::vector<int> first(na, -1), nbf(na, 0);
+    for (int i = 0; i < nbasis; i++) {
+        const int A = ao_atom[i] - 1;
+        if (A < 0 || A >= na || (i > 0 && A < ao_atom[i - 1] - 1)) {
+            fprintf(stderr, "PATTERN O: basis functions not ordered by atom, not used\n");
+            return;
+        }
+        if (first[A] < 0) first[A] = i;
+        nbf[A]++;
+    }
+
+    // block of every patF entry with A >= C (row atom, column atom)
+    const int* fr = gpu->gpu_cutoff->patFRowPtr->_hostData;
+    const int* fc = gpu->gpu_cutoff->patFCol->_hostData;
+    const int nf = fr[na];
+    gpu->gpu_cutoff->patOOff = new gpu_buffer_type<long long>(nf > 0 ? nf : 1);
+    long long total = 0;
+    for (int A = 0; A < na; A++) {
+        for (int k = fr[A]; k < fr[A + 1]; k++) {
+            const int C = fc[k];
+            if (C <= A) {
+                gpu->gpu_cutoff->patOOff->_hostData[k] = total;
+                total += (long long) nbf[A] * (long long) nbf[C];
+            } else {
+                gpu->gpu_cutoff->patOOff->_hostData[k] = -1;
+            }
+        }
+    }
+    if (total <= 0 || total > (long long) 0xFFFFFFFFu) {
+        fprintf(stderr, "PATTERN O: %lld values cannot be stored, not used\n", total);
+        SAFE_DELETE(gpu->gpu_cutoff->patOOff);
+        return;
+    }
+
+    // rank of every bit of the Fock-pattern mask: bits set before each word;
+    // the mask is row-major over (A, C) like the CSR, so rank = CSR entry
+    const unsigned int nword = (unsigned int) (((unsigned long long) na * na + 31ull) / 32ull);
+    gpu->gpu_cutoff->patORank = new gpu_buffer_type<unsigned int>(nword > 0 ? nword : 1u);
+    {
+        unsigned int cnt = 0;
+        const unsigned int* bits = gpu->gpu_cutoff->patFbits->_hostData;
+        for (unsigned int w = 0; w < nword; w++) {
+            gpu->gpu_cutoff->patORank->_hostData[w] = cnt;
+            cnt += (unsigned int) __builtin_popcount(bits[w]);
+        }
+        if ((int) cnt != nf) {
+            fprintf(stderr, "PATTERN O: bit mask (%u) and Fock pattern (%d) disagree, not used\n", cnt, nf);
+            SAFE_DELETE(gpu->gpu_cutoff->patOOff);
+            SAFE_DELETE(gpu->gpu_cutoff->patORank);
+            return;
+        }
+    }
+
+    gpu->gpu_cutoff->patBasAtom = new gpu_buffer_type<int>(nbasis);
+    gpu->gpu_cutoff->patBasLocal = new gpu_buffer_type<int>(nbasis);
+    gpu->gpu_cutoff->patAtomNbf = new gpu_buffer_type<int>(na);
+    for (int i = 0; i < nbasis; i++) {
+        const int A = ao_atom[i] - 1;
+        gpu->gpu_cutoff->patBasAtom->_hostData[i] = A;
+        gpu->gpu_cutoff->patBasLocal->_hostData[i] = i - first[A];
+    }
+    for (int A = 0; A < na; A++) gpu->gpu_cutoff->patAtomNbf->_hostData[A] = nbf[A];
+
+    // global basis function of every local index of every subsystem block
+    const int* fnb = gpu->gpu_cutoff->fragNbasis->_hostData;
+    gpu->gpu_cutoff->fragStart = new gpu_buffer_type<int>(np + 1);
+    int* fs = gpu->gpu_cutoff->fragStart->_hostData;
+    fs[0] = 0;
+    for (int f = 0; f < np; f++) fs[f + 1] = fs[f] + fnb[f];
+    gpu->gpu_cutoff->fragGlobal = new gpu_buffer_type<int>(fs[np] > 0 ? fs[np] : 1);
+    {
+        int* fg = gpu->gpu_cutoff->fragGlobal->_hostData;
+        for (int l = 0; l < fs[np]; l++) fg[l] = -1;
+        const int* cntb = gpu->gpu_cutoff->fragBasisCount->_hostData;
+        const int* lst = gpu->gpu_cutoff->fragBasisList->_hostData;
+        const int* lid = gpu->gpu_cutoff->fragBasisLocalIdx->_hostData;
+        bool ok = true;
+        for (int i = 0; i < nbasis && ok; i++) {
+            for (int kr = 0; kr < cntb[i]; kr++) {
+                const int f = LOC2(lst, i, kr, nbasis, maxOverlap) - 1;
+                const int l = LOC2(lid, i, kr, nbasis, maxOverlap) - 1;
+                if (f < 0 || f >= np || l < 0 || l >= fnb[f] || fg[fs[f] + l] != -1) { ok = false; break; }
+                fg[fs[f] + l] = i;
+            }
+        }
+        for (int l = 0; l < fs[np] && ok; l++) if (fg[l] < 0) ok = false;
+        if (!ok) {
+            fprintf(stderr, "PATTERN O: subsystem basis map is not one-to-one, not used\n");
+            pattern_o_release();
+            return;
+        }
+    }
+
+    gpu->gpu_cutoff->patOOff->Upload();
+    gpu->gpu_cutoff->patORank->Upload();
+    gpu->gpu_cutoff->patBasAtom->Upload();
+    gpu->gpu_cutoff->patBasLocal->Upload();
+    gpu->gpu_cutoff->patAtomNbf->Upload();
+    gpu->gpu_cutoff->fragStart->Upload();
+    gpu->gpu_cutoff->fragGlobal->Upload();
+    gpu->gpu_cutoff->patO = new gpu_buffer_type<QUICKDouble>((unsigned int) total);
+    gpu->gpu_cutoff->patO->DeleteCPU();
+    gpuMemsetAsync(gpu->gpu_cutoff->patO->_devData, 0, sizeof(QUICKDouble) * (size_t) total, 0);
+    gpuDeviceSynchronize();
+
+    gpu->gpu_sim.patO = gpu->gpu_cutoff->patO->_devData;
+    gpu->gpu_sim.patORank = gpu->gpu_cutoff->patORank->_devData;
+    gpu->gpu_sim.patOOff = gpu->gpu_cutoff->patOOff->_devData;
+    gpu->gpu_sim.patBasAtom = gpu->gpu_cutoff->patBasAtom->_devData;
+    gpu->gpu_sim.patBasLocal = gpu->gpu_cutoff->patBasLocal->_devData;
+    gpu->gpu_sim.patAtomNbf = gpu->gpu_cutoff->patAtomNbf->_devData;
+    {
+        const char* env = getenv("QUICK_PATTERN_O_CHECK");
+        gpu->gpu_sim.patOCheck = (env != NULL && env[0] == '1');
+    }
+    gpu->gpu_sim.use_pattern_o = true;
+    *nvalO = total;
+    *ncompact = gpu->gpu_sim.fragOCompactSize;
+}
+
+
+// out[e] = pattern-O value of subsystem-block element e
+__global__ void pattern_o_gather_kernel(const QUICKDouble* patO, QUICKDouble* out, const int total,
+        const int* fragOffset, const int* fragNbasis, const int* fragStart, const int* fragGlobal, const int np,
+        const int* basAtom, const int* basLocal, const int* atomNbf,
+        const unsigned int* fbits, const unsigned int* rank, const long long* off, const unsigned long long nat)
+{
+    for (int e = blockIdx.x * blockDim.x + threadIdx.x; e < total; e += blockDim.x * gridDim.x) {
+        int lo = 0, hi = np - 1;
+        while (lo < hi) {               // last subsystem whose block starts at or before e
+            const int mid = (lo + hi + 1) >> 1;
+            if (fragOffset[mid] <= e) lo = mid; else hi = mid - 1;
+        }
+        const int nb = fragNbasis[lo];
+        const int loc = e - fragOffset[lo];
+        const int i = fragGlobal[fragStart[lo] + loc % nb];
+        const int j = fragGlobal[fragStart[lo] + loc / nb];
+        const long long s = pattern_o_slot(i, j, basAtom, basLocal, atomNbf, fbits, rank, off, nat);
+        out[e] = (s >= 0) ? patO[s] : 0.0;
+    }
+}
+
+
+// before oCompact is downloaded (one- and two-electron drivers): oCompact from
+// the pattern O, then the pattern O zeroed for the next kernel
+void pattern_o_gather(const char* which)
+{
+    if (!gpu->gpu_sim.use_pattern_o || gpu->gpu_calculated->oCompact == NULL) {
+        return;
+    }
+    const int total = gpu->gpu_sim.fragOCompactSize;
+    QUICKDouble* dst = gpu->gpu_calculated->oCompact->_devData;
+    gpu_buffer_type<QUICKDouble>* chk = NULL;
+    if (gpu->gpu_sim.patOCheck) {
+        chk = new gpu_buffer_type<QUICKDouble>(total);
+        dst = chk->_devData;
+    }
+    const int threads = 256;
+    int blocks = (total + threads - 1) / threads;
+    if (blocks > 65535 * 16) blocks = 65535 * 16;
+    if (total > 0) {
+        pattern_o_gather_kernel<<<blocks, threads>>>(gpu->gpu_sim.patO, dst, total,
+                gpu->gpu_sim.fragOffset, gpu->gpu_sim.fragNbasis,
+                gpu->gpu_cutoff->fragStart->_devData, gpu->gpu_cutoff->fragGlobal->_devData, gpu->gpu_sim.fragNp,
+                gpu->gpu_sim.patBasAtom, gpu->gpu_sim.patBasLocal, gpu->gpu_sim.patAtomNbf,
+                gpu->gpu_sim.patFbits, gpu->gpu_sim.patORank, gpu->gpu_sim.patOOff,
+                (unsigned long long) gpu->natom);
+        gpuDeviceSynchronize();
+    }
+    gpuMemsetAsync(gpu->gpu_sim.patO, 0, sizeof(QUICKDouble) * (size_t) gpu->gpu_cutoff->patO->_length, 0);
+    gpuDeviceSynchronize();
+
+    if (chk != NULL) {
+        // the kernels also wrote the subsystem blocks the old way: compare
+        chk->Download();
+        gpu->gpu_calculated->oCompact->Download();
+        double dmax = 0.0, vmax = 0.0;
+        const QUICKDouble* a = gpu->gpu_calculated->oCompact->_hostData;
+        const QUICKDouble* b = chk->_hostData;
+        for (int e = 0; e < total; e++) {
+            const double d = fabs(a[e] - b[e]);
+            if (d > dmax) dmax = d;
+            if (fabs(a[e]) > vmax) vmax = fabs(a[e]);
+        }
+        fprintf(stderr, "PATTERN O CHECK (%s): max |diff| = %.3e, max |O| = %.3e over %d subsystem-block elements\n",
+                which, dmax, vmax, total);
+        fflush(stderr);
+        SAFE_DELETE(chk);
     }
 }
 
@@ -3810,6 +4077,7 @@ extern "C" void gpu_cleanup_()
     gpu->gpu_sim.patFbits = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->pairPatP);
     gpu->gpu_sim.pairPatP = NULL;
+    pattern_o_release();
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
@@ -3914,6 +4182,7 @@ extern "C" void gpu_cleanup_fragment_()
     gpu->gpu_sim.patFbits = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->pairPatP);
     gpu->gpu_sim.pairPatP = NULL;
+    pattern_o_release();
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);
@@ -4210,6 +4479,7 @@ extern "C" void gpu_addint_(QUICKDouble* o, int* intindex, char* intFileName)
     gpu->gpu_sim.patFbits = NULL;
     SAFE_DELETE(gpu->gpu_cutoff->pairPatP);
     gpu->gpu_sim.pairPatP = NULL;
+    pattern_o_release();
     SAFE_DELETE(gpu->gpu_cutoff->patFRowPtr);
     SAFE_DELETE(gpu->gpu_cutoff->patFCol);
     SAFE_DELETE(gpu->gpu_cutoff->patFBlk);

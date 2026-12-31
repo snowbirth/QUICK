@@ -33,6 +33,7 @@ extern "C" void gpu_upload_onthefly_(bool *);
 extern "C" void gpu_upload_paircut_(bool *);
 extern "C" void gpu_upload_dnc_pattern_(int *, int *, int *, int *, long long *, int *, int *, long long *, int *);
 extern "C" void gpu_upload_pattern_dval_(QUICKDouble *, long long *);
+extern "C" void gpu_upload_pattern_o_(int *, int *, long long *, long long *);
 extern "C" void gpu_upload_cfmm_near_(int *, int *);
 extern "C" void gpu_launch_cshell_eri_();
 extern "C" void gpu_set_cfmm_(int *);
@@ -59,6 +60,8 @@ extern "C" void gpu_get_oei_(QUICKDouble *);
 void getOEI(_gpu_type);
 void get_oei_grad(_gpu_type);
 void upload_sim_to_constant_oei(_gpu_type);
+// GPUPAIRCUT with compact-O: subsystem blocks from the Fock-pattern operator (gpu.cu)
+void pattern_o_gather(const char* which);
 void upload_para_to_const_oei();
 
 // c interface ESP

@@ -46,6 +46,7 @@ module quick_dnc_screen_module
    public :: screen_check_on, scr_report
    ! GPUPAIRCUT on GPU builds: the GPU kernels screen on these patterns too
    public :: scr_gpu_on, scr_gpu_pattern_upload, scr_gpu_dval_upload
+   public :: scr_gpu_pato_nval, scr_gpu_pato_ncomp
    ! QUICK_SCREEN_STATS: counters of the pair-list loop (per Fock build)
    public :: scr_stats, scr_n_visit, scr_n_schwarz, scr_n_comp, scr_n_jonly, scr_n_konly, scr_n_both
 
@@ -57,6 +58,9 @@ module quick_dnc_screen_module
    ! the GPU accepted the patterns (scr_gpu_pattern_upload): dval goes to the
    ! GPU every cycle instead of the dense cutmatrix, and dcconnect is not uploaded
    logical, save :: scr_gpu_on = .false.
+   ! GPUPAIRCUT with compact-O: values of the operator on the Fock pattern on
+   ! the GPU (0: not used) and elements of the subsystem blocks it fills
+   integer(int64), save :: scr_gpu_pato_nval = 0, scr_gpu_pato_ncomp = 0
    logical, save :: checked_start = .false.
 
    integer(int64), allocatable, save :: dblk_off(:)     ! (patP%nblk)
@@ -387,6 +391,13 @@ contains
       deallocate(fblk)
       accepted = (iacc /= 0)
       scr_gpu_on = accepted
+      ! with compact-O: the kernels write the operator once on the Fock
+      ! pattern, the subsystem blocks are filled from it (gpu_pattern_o.h)
+      scr_gpu_pato_nval = 0
+      scr_gpu_pato_ncomp = 0
+#if defined(GPU) || defined(MPIV_GPU)
+      if (accepted) call gpu_upload_pattern_o(patF%nbasis, patF%ao_atom, scr_gpu_pato_nval, scr_gpu_pato_ncomp)
+#endif
    end subroutine scr_gpu_pattern_upload
 
 

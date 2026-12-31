@@ -43,7 +43,8 @@
      use quick_files_module, only: ioutfile, outFileName
     use quick_molspec_module, only: quick_molspec, natom, alloc
     use quick_basis_module, only: nbasis, dense_prim_tables
-    use quick_dnc_screen_module, only: scr_setup, scr_on, scr_report, scr_gpu_pattern_upload
+    use quick_dnc_screen_module, only: scr_setup, scr_on, scr_report, scr_gpu_pattern_upload, &
+        scr_gpu_pato_nval, scr_gpu_pato_ncomp
     use quick_files_module, only: write_molden, set_quick_files, print_quick_io_file
     use quick_files_module, only: mfccXyzFileName, mfccRptXyzFileName
     use quick_mfcc_module, only: npmfcc, nmfccextra, nmfcccap, kxiaoconnect
@@ -336,6 +337,9 @@
       ! also when switched on by QUICK_GPUPAIRCUT=1 rather than the keyword
       if (gpuPairCut .and. master) write(iOutFile,'(" GPUPAIRCUT ACTIVE: per-pair Schwarz and primitive cutoffs",a)') &
            trim(merge(", DnC-pattern density screening   ", " (dense density tables)           ", gpuPattern))
+      if (gpuPattern .and. master .and. scr_gpu_pato_nval > 0) write(iOutFile, &
+           '(" GPUPAIRCUT ACTIVE: operator on the Fock pattern, ",i0," values (",f0.3," GB), for ",i0, &
+           &" subsystem-block elements")') scr_gpu_pato_nval, dble(scr_gpu_pato_nval)*8.0d0/1024.0d0**3, scr_gpu_pato_ncomp
       call gpu_upload_oei(quick_molspec%nExtAtom, quick_molspec%extxyz, quick_molspec%extchg, ierr)
     endif
 #endif
