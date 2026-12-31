@@ -61,7 +61,7 @@ void getOEI(_gpu_type);
 void get_oei_grad(_gpu_type);
 void upload_sim_to_constant_oei(_gpu_type);
 // GPUPAIRCUT with compact-O: subsystem blocks from the Fock-pattern operator (gpu.cu)
-void pattern_o_gather(const char* which);
+bool pattern_o_gather(const char* which);
 void upload_para_to_const_oei();
 
 // c interface ESP

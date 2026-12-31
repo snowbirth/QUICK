@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <string>
 // NOTE: keep C++ standard library includes above the QUICK headers below.
 // "gpu.h" (and "gpu_libxc.h") pull in libxc's util.h, which defines lowercase
@@ -1825,6 +1826,13 @@ extern "C" void gpu_upload_dcconnect_(int* dcConnect)
 }
 
 
+// gather on the host (default): the subsystem blocks (oCompact) exist only in
+// host memory (pato_blocks), the pattern O is downloaded instead (pato_host); on the GPU
+// with QUICK_PATTERN_O_GATHER=gpu and for QUICK_PATTERN_O_CHECK=1
+static bool pato_host_gather = false;
+static std::vector<QUICKDouble> pato_host;
+static std::vector<QUICKDouble> pato_blocks;   // the subsystem blocks, host gather
+
 //-----------------------------------------------
 //  upload the basis-index -> fragment-membership map (mirrors the host-side
 //  BuildBasisFragMap, inidivcon.f90) plus the per-fragment offset table into
@@ -1959,6 +1967,16 @@ extern "C" void gpu_download_compact_o_(QUICKDouble* compactO)
 {
     PRINTDEBUG("BEGIN TO DOWNLOAD COMPACT O");
     COMPACT_O_TRACE("gpu_download_compact_o_: entry");
+    if (gpu->gpu_sim.use_pattern_o && pato_host_gather) {
+        // filled by pattern_o_gather in host memory
+        if (pato_blocks.size() != (size_t) gpu->gpu_sim.fragOCompactSize) {
+            fprintf(stderr, "[ERROR] gpu_download_compact_o_: the subsystem blocks were not gathered\n");
+            fflush(stderr);
+            return;
+        }
+        memcpy(compactO, pato_blocks.data(), sizeof(QUICKDouble) * gpu->gpu_sim.fragOCompactSize);
+        return;
+    }
     if (gpu->gpu_calculated->oCompact == NULL) {
         // Would otherwise be a null dereference inside memcpy, reported as a
         // bare SIGSEGV with no indication of which buffer was missing.
@@ -2153,6 +2171,9 @@ extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
 //-----------------------------------------------
 static void pattern_o_release()
 {
+    pato_host_gather = false;
+    std::vector<QUICKDouble>().swap(pato_host);
+    std::vector<QUICKDouble>().swap(pato_blocks);
     SAFE_DELETE(gpu->gpu_cutoff->patO);
     SAFE_DELETE(gpu->gpu_cutoff->patORank);
     SAFE_DELETE(gpu->gpu_cutoff->patOOff);
@@ -2315,6 +2336,10 @@ extern "C" void gpu_upload_pattern_o_(int* p_nbasis, int* ao_atom, long long* nv
         const char* env = getenv("QUICK_PATTERN_O_CHECK");
         gpu->gpu_sim.patOCheck = (env != NULL && env[0] == '1');
     }
+    {
+        const char* env = getenv("QUICK_PATTERN_O_GATHER");
+        pato_host_gather = !gpu->gpu_sim.patOCheck && !(env != NULL && strcmp(env, "gpu") == 0);
+    }
     gpu->gpu_sim.use_pattern_o = true;
     *nvalO = total;
     *ncompact = gpu->gpu_sim.fragOCompactSize;
@@ -2345,10 +2370,70 @@ __global__ void pattern_o_gather_kernel(const QUICKDouble* patO, QUICKDouble* ou
 
 // before oCompact is downloaded (one- and two-electron drivers): oCompact from
 // the pattern O, then the pattern O zeroed for the next kernel
-void pattern_o_gather(const char* which)
+// slot of element (r, c) in the pattern O, host copy of pattern_o_slot
+static inline long long pattern_o_slot_host(int r, int c)
 {
-    if (!gpu->gpu_sim.use_pattern_o || gpu->gpu_calculated->oCompact == NULL) {
-        return;
+    const int* basAtom = gpu->gpu_cutoff->patBasAtom->_hostData;
+    const int* basLocal = gpu->gpu_cutoff->patBasLocal->_hostData;
+    const int* atomNbf = gpu->gpu_cutoff->patAtomNbf->_hostData;
+    const unsigned int* fbits = gpu->gpu_cutoff->patFbits->_hostData;
+    const unsigned int* rank = gpu->gpu_cutoff->patORank->_hostData;
+    const long long* off = gpu->gpu_cutoff->patOOff->_hostData;
+    int A = basAtom[r];
+    int C = basAtom[c];
+    if (A < C || (A == C && r < c)) {
+        const int t = r; r = c; c = t;
+        const int u = A; A = C; C = u;
+    }
+    const unsigned long long bit = (unsigned long long) A * (unsigned long long) gpu->natom + (unsigned long long) C;
+    const unsigned int w = fbits[bit >> 5];
+    const unsigned int b = (unsigned int) (bit & 31ull);
+    if (((w >> b) & 1u) == 0u) {
+        return -1;
+    }
+    const unsigned int k = rank[bit >> 5] + (unsigned int) __builtin_popcount(w & ((1u << b) - 1u));
+    return off[k] + (long long) basLocal[c] * (long long) atomNbf[A] + (long long) basLocal[r];
+}
+
+
+// true: oCompact's host copy is filled here (the caller must not download
+// it); false: nothing to do, or filled on the GPU (download as usual)
+bool pattern_o_gather(const char* which)
+{
+    if (!gpu->gpu_sim.use_pattern_o) {
+        return false;
+    }
+    if (pato_host_gather) {
+        // download the pattern O (each element once) and fill the subsystem
+        // blocks in host memory; then zero the pattern O for the next kernel
+        const size_t n = (size_t) gpu->gpu_cutoff->patO->_length;
+        pato_host.resize(n);
+        gpuMemcpy(pato_host.data(), gpu->gpu_sim.patO, sizeof(QUICKDouble) * n, cudaMemcpyDeviceToHost);
+        gpuMemsetAsync(gpu->gpu_sim.patO, 0, sizeof(QUICKDouble) * n, 0);
+        gpuDeviceSynchronize();
+        pato_blocks.resize((size_t) gpu->gpu_sim.fragOCompactSize);
+        QUICKDouble* out = pato_blocks.data();
+        const int* fo = gpu->gpu_cutoff->fragOffset->_hostData;
+        const int* fnb = gpu->gpu_cutoff->fragNbasis->_hostData;
+        const int* fs = gpu->gpu_cutoff->fragStart->_hostData;
+        const int* fg = gpu->gpu_cutoff->fragGlobal->_hostData;
+        for (int f = 0; f < gpu->gpu_sim.fragNp; f++) {
+            const int nb = fnb[f];
+            QUICKDouble* blk = out + fo[f];
+            const int* g = fg + fs[f];
+            for (int lc = 0; lc < nb; lc++) {
+                for (int lr = lc; lr < nb; lr++) {
+                    const long long sl = pattern_o_slot_host(g[lr], g[lc]);
+                    const QUICKDouble v = (sl >= 0) ? pato_host[sl] : 0.0;
+                    blk[(size_t) lc * nb + lr] = v;
+                    blk[(size_t) lr * nb + lc] = v;
+                }
+            }
+        }
+        return true;
+    }
+    if (gpu->gpu_calculated->oCompact == NULL) {
+        return false;
     }
     const int total = gpu->gpu_sim.fragOCompactSize;
     QUICKDouble* dst = gpu->gpu_calculated->oCompact->_devData;
@@ -2389,6 +2474,7 @@ void pattern_o_gather(const char* which)
         fflush(stderr);
         SAFE_DELETE(chk);
     }
+    return false;
 }
 
 
@@ -2773,11 +2859,19 @@ extern "C" void gpu_upload_calculated_(QUICKDouble* o, QUICKDouble* co, QUICKDou
         gpu->gpu_sim.o = NULL;
 
         COMPACT_O_TRACE("gpu_upload_calculated_: about to allocate oCompact");
-        gpu->gpu_calculated->oCompact = new gpu_buffer_type<QUICKDouble>(totalCompact);
-        COMPACT_O_TRACE("gpu_upload_calculated_: oCompact allocated");
-        gpu->gpu_calculated->oCompact->Upload();
-        COMPACT_O_TRACE("gpu_upload_calculated_: oCompact uploaded");
-        gpu->gpu_sim.oCompact = gpu->gpu_calculated->oCompact->_devData;
+        if (gpu->gpu_sim.use_pattern_o && pato_host_gather) {
+            // GPUPAIRCUT: the kernels write the pattern O only and the
+            // subsystem blocks are filled in host memory (pattern_o_gather,
+            // pato_blocks), so the blocks take no GPU memory at all
+            gpu->gpu_calculated->oCompact = NULL;
+            gpu->gpu_sim.oCompact = NULL;
+        } else {
+            gpu->gpu_calculated->oCompact = new gpu_buffer_type<QUICKDouble>(totalCompact);
+            COMPACT_O_TRACE("gpu_upload_calculated_: oCompact allocated");
+            gpu->gpu_calculated->oCompact->Upload();
+            COMPACT_O_TRACE("gpu_upload_calculated_: oCompact uploaded");
+            gpu->gpu_sim.oCompact = gpu->gpu_calculated->oCompact->_devData;
+        }
     } else {
         fprintf(stderr, "[DEBUG] gpu_upload_calculated_: nbasis=%d, allocating O + dense(P) GPU buffers, "
                 "~%.3f GB each (~%.3f GB combined)\n", gpu->nbasis, dense_gb, 2.0*dense_gb);

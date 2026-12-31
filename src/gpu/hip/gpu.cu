@@ -1653,9 +1653,10 @@ extern "C" void gpu_upload_pattern_o_(int* nbasis, int* ao_atom, long long* nval
     *ncompact = 0;
 }
 
-void pattern_o_gather(const char* which)
+bool pattern_o_gather(const char* which)
 {
     (void) which;
+    return false;
 }
 
 // GPUPAIRCUT is CUDA-only for now: HIP keeps the dense YCutoff/cutPrim
