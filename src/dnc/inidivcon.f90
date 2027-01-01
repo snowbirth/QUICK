@@ -54,6 +54,7 @@ subroutine inidivcon(natomsaved)
                                  iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName
   use quick_mfcc_module, only: Ftmp, linetmp
   use quick_mpi_module, only: master
+  use quick_timer_module, only: setup_mark
 #if defined(MPIV)
   use quick_mpi_module, only: bMPI, quick_comm, quick_comm_size, quick_comm_rank, quick_mpi_error
   use mpi
@@ -94,6 +95,7 @@ subroutine inidivcon(natomsaved)
   integer, PARAMETER :: ownmax = 15
   integer,dimension (ownmax) :: incore,inbuff ! Reads DNC files line by line
   integer :: nfrags,ifrag
+  logical,allocatable:: isbuf(:)              ! atom is in buffer1 of the subsystem at hand (dclogic)
   ! Reduced copies of the fragment distribution used only by the
   ! unsupported-combination check further down. Declared here rather than
   ! under a guard because the check is the only consumer either way.
@@ -243,6 +245,7 @@ subroutine inidivcon(natomsaved)
 
      ! Output basic div-con information
      call PrtAct(iOutfile,"Now Begin Div & Con Fragment")
+     call setup_mark(iOutFile, master, 'inidivcon: start')
      ! This is the count before fragment elimination. Elimination may merge
      ! subsystems and lower it; the surviving count is reported as "Total Frag"
      ! once the core and buffer table has been rebuilt.
@@ -827,6 +830,7 @@ subroutine inidivcon(natomsaved)
         enddo
 
      endif divcon_elimination
+     call setup_mark(iOutFile, master, 'inidivcon: subsystems and elimination')
 
      !-----------------------------------------------------------------!
      ! Now we finish the elimination step, and calculate elec number and basis set number of frags
@@ -1002,6 +1006,7 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
+     call setup_mark(iOutFile, master, 'inidivcon: overlap counts (dcoverlap)')
      ! try to block and find connection matrix
      do itt=1,np
         do jtt=1,dcsubn(itt)
@@ -1052,6 +1057,7 @@ subroutine inidivcon(natomsaved)
    endif
 #endif
    allocate(Odcsub(NNmax,NNmax,nfrags))
+   call setup_mark(iOutFile, master, 'inidivcon: connection matrix and MPI setup')
    allocate(codcsub(NNmax,NNmax,nfrags))
    allocate(codcsubtran(NNmax,NNmax,nfrags))
    allocate(Pdcsub(NNmax,NNmax,nfrags))
@@ -1064,6 +1070,12 @@ subroutine inidivcon(natomsaved)
 
    dclogic(:,:,:)=0
 
+   ! dclogic(jtt,jtt2) = 1 when both atoms of the pair are buffer1 atoms of
+   ! the subsystem. A flag per atom gives that in dcsubn^2 steps; comparing
+   ! every pair with every buffer1 pair took dcsubn^2 * dcbuffer1n^2 (about
+   ! 10^11 comparisons on a 3,000-atom protein, minutes of setup).
+   allocate(isbuf(natomt))
+   isbuf = .false.
    do ifrag=1,nfrags
       itt = ifrag
 #ifdef MPIV
@@ -1071,22 +1083,21 @@ subroutine inidivcon(natomsaved)
          itt = mpi_dc_frag(quick_comm_rank, ifrag)
       endif
 #endif
+      do m1=1,dcbuffer1n(itt)
+         isbuf(dcbuffer1(itt,m1)) = .true.
+      enddo
       do jtt=1,dcsubn(itt)
-         Iblockatom=dcsub(itt,jtt)
+         if (.not. isbuf(dcsub(itt,jtt))) cycle
          do jtt2=1,dcsubn(itt)
-            Jblockatom=dcsub(itt,jtt2)
-            do m1=1,dcbuffer1n(itt)
-               m10=dcbuffer1(itt,m1)
-               do m2=1,dcbuffer1n(itt)
-                  m20=dcbuffer1(itt,m2)
-                  if(Iblockatom.eq.m10.and.Jblockatom.eq.m20)then
-                     dclogic(jtt,jtt2,ifrag)=1
-                  endif
-               enddo
-            enddo
+            if (isbuf(dcsub(itt,jtt2))) dclogic(jtt,jtt2,ifrag)=1
          enddo
       enddo
+      do m1=1,dcbuffer1n(itt)
+         isbuf(dcbuffer1(itt,m1)) = .false.
+      enddo
    enddo
+   deallocate(isbuf)
+   call setup_mark(iOutFile, master, 'inidivcon: dclogic')
 
 
    ! Zero the per-fragment density. The plain path overwrites every element it
@@ -1169,6 +1180,7 @@ subroutine inidivcon(natomsaved)
 
   if (master) then
      call PrtAct(iOutfile,"Now End Div & Con Fragment")
+     call setup_mark(iOutFile, master, 'inidivcon: end of the subsystem setup')
   endif
 
   ! Deallocate some varibles
