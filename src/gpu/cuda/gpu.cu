@@ -14,6 +14,7 @@
 // std::vector, hence <vector> is pulled in up here while the macros are not
 // yet defined. Same convention as gpu_get2e_grad_ffff.cu.
 #include <vector>
+#include <algorithm>
 #include <ctime>
 #include <time.h>
 
@@ -1188,36 +1189,15 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
 
                         PRINTDEBUG("FINISH STEP 2");
                         flag = true;
-                        for (int i = 0; i < b - 1; i++) {
-                            flag = true;
-                            for (int j = 0; j < b - i - 1; j ++) {
-                                if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + a - b].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + a - b].y]] <
-                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + 1 + a - b].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j + 1 + a - b].y]])
-                                {
-                                    temp = sYIJ[j + a - b];
-                                    sYIJ[j + a - b]
-                                        = sYIJ[j + a - b + 1];
-                                    sYIJ[j + a - b + 1] = temp;
-                                    flag = false;
-                                } else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] ==
-                                        gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].x]]
-                                        * gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].y]]) {
-                                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] <
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]]) {
-                                        temp = sYIJ[j + a - b];
-                                        sYIJ[j + a - b]
-                                            = sYIJ[j + 1 + a - b];
-                                        sYIJ[j + 1 + a - b] = temp;
-                                        flag = false;
-                                    }
-                                }
-                            }
-
-                            if (flag == true)
-                                break;
+                        // stable sort, descending by kprim(I)*kprim(J), then kprim(I): the order the
+                        // bubble sort gave, in n log n instead of n^2 comparisons
+                        {
+                            const int* kpH = gpu->gpu_basis->kprim->_hostData;
+                            const int* sQH = gpu->gpu_basis->sorted_Q->_hostData;
+                            std::stable_sort(sYIJ + (a - b), sYIJ + a, [kpH, sQH](const int2& u, const int2& v) {
+                                const int pu = kpH[sQH[u.x]] * kpH[sQH[u.y]], pv = kpH[sQH[v.x]] * kpH[sQH[v.y]];
+                                return pu > pv || (pu == pv && kpH[sQH[u.x]] > kpH[sQH[v.x]]);
+                            });
                         }
                         flag = true;
                         PRINTDEBUG("FINISH STEP 3");
@@ -1279,65 +1259,28 @@ extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutP
                             fprintf(gpu->debugFile,"a=%i b=%i\n", a, b);
 #endif
 
-                            for (int i = 0; i < b - 1; i++) {
-                                flag = true;
-                                for (int j = 0; j < b - i - 1; j ++) {
-                                    if ((LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x],
-                                                    gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y],
-                                                    gpu->nshell, gpu->nshell) <
-                                                LOC2(YCutoff, gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x],
-                                                    gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y],
-                                                    gpu->nshell, gpu->nshell)))
-                                        //&&
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].x] == q &&  \
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j+1].y]== p &&  \
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].x] == q && \
-                                        //gpu->gpu_basis->sorted_Qnumber->_hostData[sYIJ[j].y] == p )
-                                    {
-                                        temp = sYIJ[j+a-b];
-                                        sYIJ[j+a-b] = sYIJ[j + 1+a-b];
-                                        sYIJ[j + 1+a-b] = temp;
-                                        flag = false;
-                                    }
-                                }
-
-                                if (flag == true)
-                                    break;
+                            // stable sort, descending by the Schwarz bound (same order as the bubble
+                            // sort it replaces, in n log n instead of n^2 comparisons)
+                            {
+                                const int* sQH = gpu->gpu_basis->sorted_Q->_hostData;
+                                const int ns = gpu->nshell;
+                                std::stable_sort(sYIJ + (a - b), sYIJ + a, [YCutoff, sQH, ns](const int2& u, const int2& v) {
+                                    return LOC2(YCutoff, sQH[u.x], sQH[u.y], ns, ns) > LOC2(YCutoff, sQH[v.x], sQH[v.y], ns, ns);
+                                });
                             }
 
                             PRINTDEBUG("FINISH STEP 2");
                             flag = true;
 
-                            for (int i = 0; i < b - 1; i ++) {
-                                flag = true;
-                                for (int j = 0; j < b - i - 1; j ++) {
-                                    if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] <
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].y]])
-                                    {
-                                        temp = sYIJ[j+a-b];
-                                        sYIJ[j+a-b] = sYIJ[j+a-b + 1];
-                                        sYIJ[j+a-b + 1] = temp;
-                                        flag = false;
-                                    }
-                                    else if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].y]] ==
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].x]] *
-                                            gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b+1].y]])
-                                    {
-                                        if (gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+a-b].x]]<
-                                                gpu->gpu_basis->kprim->_hostData[gpu->gpu_basis->sorted_Q->_hostData[sYIJ[j+1+a-b].x]]) {
-                                            temp = sYIJ[j+a-b];
-                                            sYIJ[j+a-b] = sYIJ[j + 1+a-b];
-                                            sYIJ[j+1+a-b] = temp;
-                                            flag = false;
-                                        }
-                                    }
-                                }
-
-                                if (flag == true)
-                                    break;
+                            // stable sort, descending by kprim(I)*kprim(J), then kprim(I): the order the
+                            // bubble sort gave, in n log n instead of n^2 comparisons
+                            {
+                                const int* kpH = gpu->gpu_basis->kprim->_hostData;
+                                const int* sQH = gpu->gpu_basis->sorted_Q->_hostData;
+                                std::stable_sort(sYIJ + (a - b), sYIJ + a, [kpH, sQH](const int2& u, const int2& v) {
+                                    const int pu = kpH[sQH[u.x]] * kpH[sQH[u.y]], pv = kpH[sQH[v.x]] * kpH[sQH[v.y]];
+                                    return pu > pv || (pu == pv && kpH[sQH[u.x]] > kpH[sQH[v.x]]);
+                                });
                             }
                             flag = true;
 
