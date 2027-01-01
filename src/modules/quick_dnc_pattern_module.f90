@@ -37,6 +37,7 @@ module quick_dnc_pattern_module
    private
 
    public :: dnc_pattern, dnc_pattern_from_subsystems, dnc_pattern_free, dnc_pattern_find
+   public :: dnc_sparse_vec, dnc_pattern_gather, dnc_pattern_scatter, dnc_pattern_outside, dnc_sparse_dot
    public :: DNC_DENSITY_PATTERN, DNC_FOCK_PATTERN
    public :: patP, patF, dnc_patterns_setup
 
@@ -62,6 +63,14 @@ module quick_dnc_pattern_module
    end type dnc_pattern
 
    type(dnc_pattern), target, save :: patP, patF
+
+   ! elements of a dense matrix that are not on a pattern (nonzero ones only),
+   ! key = (i-1)*n + j in ascending order (rows of atom A, then columns)
+   type :: dnc_sparse_vec
+      integer :: n = 0
+      integer(int64), allocatable :: key(:)
+      double precision, allocatable :: val(:)
+   end type dnc_sparse_vec
 
 contains
 
@@ -268,5 +277,126 @@ contains
          v(j+1) = t
       enddo
    end subroutine sort_ints
+
+   !------------------------------------------------------------------
+   ! Dense (n x n) matrix <-> values on the blocks of a pattern, in the
+   ! blk_off layout: block k = (A, B) at blk_off(k), element (i of A, j of
+   ! B) at blk_off(k) + (j-1)*nbf(A) + i. For a symmetric pattern (patP,
+   ! patF) the sum over all pattern values of a product equals the sum
+   ! over the pattern's elements of the dense matrices.
+   !------------------------------------------------------------------
+   subroutine dnc_pattern_gather(pat, n, m, v)
+      type(dnc_pattern), intent(in) :: pat
+      integer, intent(in) :: n
+      double precision, intent(in) :: m(n,n)
+      double precision, intent(out) :: v(*)
+      integer :: a, b, k, i, j, na, nb, i0, j0
+      integer(int64) :: off
+      do a = 1, pat%natom
+         na = pat%nbf(a)
+         i0 = pat%ao_first(a) - 1
+         do k = pat%row_ptr(a), pat%row_ptr(a+1)-1
+            b = pat%col_atom(k)
+            nb = pat%nbf(b)
+            j0 = pat%ao_first(b) - 1
+            off = pat%blk_off(k)
+            do j = 1, nb
+               do i = 1, na
+                  v(off + int(j-1,int64)*na + i) = m(i0+i, j0+j)
+               enddo
+            enddo
+         enddo
+      enddo
+   end subroutine dnc_pattern_gather
+
+
+   ! m = the pattern values, zero elsewhere
+   subroutine dnc_pattern_scatter(pat, n, v, m)
+      type(dnc_pattern), intent(in) :: pat
+      integer, intent(in) :: n
+      double precision, intent(in) :: v(*)
+      double precision, intent(out) :: m(n,n)
+      integer :: a, b, k, i, j, na, nb, i0, j0
+      integer(int64) :: off
+      m = 0.0d0
+      do a = 1, pat%natom
+         na = pat%nbf(a)
+         i0 = pat%ao_first(a) - 1
+         do k = pat%row_ptr(a), pat%row_ptr(a+1)-1
+            b = pat%col_atom(k)
+            nb = pat%nbf(b)
+            j0 = pat%ao_first(b) - 1
+            off = pat%blk_off(k)
+            do j = 1, nb
+               do i = 1, na
+                  m(i0+i, j0+j) = v(off + int(j-1,int64)*na + i)
+               enddo
+            enddo
+         enddo
+      enddo
+   end subroutine dnc_pattern_scatter
+
+
+   ! the nonzero elements of m that are not on the pattern
+   subroutine dnc_pattern_outside(pat, n, m, sv)
+      type(dnc_pattern), intent(in) :: pat
+      integer, intent(in) :: n
+      double precision, intent(in) :: m(n,n)
+      type(dnc_sparse_vec), intent(inout) :: sv
+      integer, allocatable :: mark(:)
+      integer :: a, k, i, j, pass, cnt
+      allocate(mark(pat%natom))
+      mark = 0
+      if (allocated(sv%key)) deallocate(sv%key)
+      if (allocated(sv%val)) deallocate(sv%val)
+      sv%n = 0
+      do pass = 1, 2
+         cnt = 0
+         do a = 1, pat%natom
+            do k = pat%row_ptr(a), pat%row_ptr(a+1)-1
+               mark(pat%col_atom(k)) = a
+            enddo
+            do i = pat%ao_first(a), pat%ao_first(a) + pat%nbf(a) - 1
+               do j = 1, n
+                  if (mark(pat%ao_atom(j)) == a) cycle
+                  if (m(i,j) == 0.0d0) cycle
+                  cnt = cnt + 1
+                  if (pass == 2) then
+                     sv%key(cnt) = int(i-1,int64)*int(n,int64) + j
+                     sv%val(cnt) = m(i,j)
+                  endif
+               enddo
+            enddo
+         enddo
+         if (pass == 1) then
+            if (cnt == 0) exit
+            allocate(sv%key(cnt), sv%val(cnt))
+            mark = 0
+         endif
+      enddo
+      sv%n = cnt
+      deallocate(mark)
+   end subroutine dnc_pattern_outside
+
+
+   ! sum of the products of two such element lists (matching keys)
+   double precision function dnc_sparse_dot(x, y) result(d)
+      type(dnc_sparse_vec), intent(in) :: x, y
+      integer :: p, q
+      d = 0.0d0
+      p = 1
+      q = 1
+      do while (p <= x%n .and. q <= y%n)
+         if (x%key(p) == y%key(q)) then
+            d = d + x%val(p)*y%val(q)
+            p = p + 1
+            q = q + 1
+         else if (x%key(p) < y%key(q)) then
+            p = p + 1
+         else
+            q = q + 1
+         endif
+      enddo
+   end function dnc_sparse_dot
 
 end module quick_dnc_pattern_module

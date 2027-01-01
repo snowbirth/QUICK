@@ -26,6 +26,9 @@ subroutine electdiisdc(jscf,ierr)
      use quick_lri_module, only: computeLRI
      use quick_molden_module, only: quick_molden
      use quick_mpi_module, only: bMPI, master
+     use quick_dnc_pattern_module, only: patP, dnc_patterns_setup, dnc_sparse_vec, dnc_pattern_gather, &
+          dnc_pattern_scatter, dnc_pattern_outside, dnc_sparse_dot
+     use iso_fortran_env, only: int64
 #if defined(MPIV)
      use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
 #endif
@@ -81,6 +84,16 @@ subroutine electdiisdc(jscf,ierr)
    ! there at all is left to the compiler. The conventional SCF already keeps
    ! these on the heap, via allocate_quick_scf.
    double precision, allocatable :: allerror(:,:,:), alloperator(:,:,:)
+   ! DENSDIIS history on the density pattern (the DnC densities are zero
+   ! outside it): residuals errP and output densities opP, one column per
+   ! slot; the few nonzero elements off the pattern (a starting density can
+   ! have some) in errOut/opOut, so B and the mixed density equal the dense
+   ! version. QUICK_DENSDIIS_DENSE=1 keeps the dense history.
+   logical :: patdiis
+   integer(int64) :: nvp
+   double precision, allocatable :: errP(:,:), opP(:,:), mixP(:)
+   type(dnc_sparse_vec), allocatable :: errOut(:), opOut(:)
+   integer :: ip, iq, ikey
    ! DENSDIIS history bookkeeping (Pulay mixing on the density).
    integer :: ndd, islot, nddfinal
    double precision,allocatable :: dcco(:,:), holddc(:,:)
@@ -232,7 +245,26 @@ subroutine electdiisdc(jscf,ierr)
    ! ranks receive the result by broadcast. So only the master holds it:
    ! 20 fewer nbasis^2 matrices on every other rank (8.1 GB each at 31,795
    ! basis functions).
-   if (master) then
+   patdiis = .false.
+   if (quick_method%densdiis) then
+      call get_environment_variable('QUICK_DENSDIIS_DENSE', status=ierr1)
+      patdiis = (ierr1 /= 0)
+   endif
+   if (master .and. patdiis) then
+   call dnc_patterns_setup()
+   nvp = patP%nval
+   allocate(errP(nvp,quick_method%maxdiisscf), opP(nvp,quick_method%maxdiisscf), mixP(nvp), stat=ierr1)
+   if (ierr1 /= 0) then
+      call PrtErr(iOutFile,'Could not allocate the divide and conquer DIIS history on the density pattern.')
+      ierr = 34
+      return
+   endif
+   allocate(errOut(quick_method%maxdiisscf), opOut(quick_method%maxdiisscf))
+   write(iOutFile,'(" DENSDIIS history on the density pattern: 2 x ",i0," x ",i0," values (",f0.3, &
+        &" GB) instead of 2 x ",i0," dense matrices (",f0.3," GB)")') quick_method%maxdiisscf, nvp, &
+        2.0d0*dble(quick_method%maxdiisscf)*dble(nvp)*8.0d0/1024.0d0**3, quick_method%maxdiisscf, &
+        2.0d0*dble(quick_method%maxdiisscf)*dble(nbasis)**2*8.0d0/1024.0d0**3
+   else if (master) then
    allocate(allerror(nbasis,nbasis,quick_method%maxdiisscf), stat=ierr1)
    if (ierr1 /= 0) then
       call PrtErr(iOutFile,'Could not allocate the divide and conquer DIIS error history.')
@@ -791,6 +823,14 @@ endif
          ndd = ndd + 1
          if (ndd .le. quick_method%maxdiisscf) then
             islot = ndd
+         else if (patdiis) then
+            do K=1,quick_method%maxdiisscf-1
+               errP(:,K) = errP(:,K+1)
+               opP(:,K)  = opP(:,K+1)
+               errOut(K) = errOut(K+1)
+               opOut(K)  = opOut(K+1)
+            enddo
+            islot = quick_method%maxdiisscf
          else
             do K=1,quick_method%maxdiisscf-1
                allerror(:,:,K)    = allerror(:,:,K+1)
@@ -800,6 +840,23 @@ endif
          endif
          nddfinal = min(ndd,quick_method%maxdiisscf)
 
+         if (patdiis) then
+            ! residual in hold2 (scratch), then both onto the pattern
+            quick_scratch%hold2(:,:) = quick_qm_struct%dense(:,:) - quick_scratch%hold(:,:)
+            call dnc_pattern_gather(patP, nbasis, quick_scratch%hold2, errP(:,islot))
+            call dnc_pattern_gather(patP, nbasis, quick_qm_struct%dense, opP(:,islot))
+            call dnc_pattern_outside(patP, nbasis, quick_scratch%hold2, errOut(islot))
+            call dnc_pattern_outside(patP, nbasis, quick_qm_struct%dense, opOut(islot))
+            errormax = maxval(abs(errP(:,islot)))
+            if (errOut(islot)%n > 0) errormax = max(errormax, maxval(abs(errOut(islot)%val)))
+            do I=1,nddfinal
+               do J=I,nddfinal
+                  BIJ = dot_product(errP(:,I), errP(:,J)) + dnc_sparse_dot(errOut(I), errOut(J))
+                  B(J,I) = BIJ
+                  B(I,J) = BIJ
+               enddo
+            enddo
+         else
          allerror(:,:,islot)    = quick_qm_struct%dense(:,:) - quick_scratch%hold(:,:)
          alloperator(:,:,islot) = quick_qm_struct%dense(:,:)
 
@@ -814,6 +871,7 @@ endif
                B(I,J) = BIJ
             enddo
          enddo
+         endif
          do I=1,nddfinal
             B(I,nddfinal+1) = -1.d0
             B(nddfinal+1,I) = -1.d0
@@ -827,7 +885,21 @@ endif
                   quick_method%DMCutoff,COEFF,LSOLERR)
             ! A singular B means the residuals are linearly dependent, which is
             ! what happens once they are converged. Keep the plain iterate then.
-            if (LSOLERR .eq. 0) then
+            if (LSOLERR .eq. 0 .and. patdiis) then
+               mixP = 0.0d0
+               do I=1,nddfinal
+                  mixP = mixP + COEFF(I)*opP(:,I)
+               enddo
+               call dnc_pattern_scatter(patP, nbasis, mixP, quick_qm_struct%dense)
+               ! output-density elements off the pattern, if any
+               do I=1,nddfinal
+                  do ip=1,opOut(I)%n
+                     ikey = int((opOut(I)%key(ip)-1)/int(nbasis,int64)) + 1
+                     iq = int(opOut(I)%key(ip) - int(ikey-1,int64)*int(nbasis,int64))
+                     quick_qm_struct%dense(ikey,iq) = quick_qm_struct%dense(ikey,iq) + COEFF(I)*opOut(I)%val(ip)
+                  enddo
+               enddo
+            else if (LSOLERR .eq. 0) then
                quick_qm_struct%dense(:,:) = 0.0d0
                do I=1,nddfinal
                   quick_qm_struct%dense(:,:) = quick_qm_struct%dense(:,:) &
