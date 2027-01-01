@@ -38,7 +38,7 @@
          exportMO, exportSCF, exportOPT
     use quick_io_module, only: chk_init, chk_close, chk_write, &
                                chk_create_opt_traj
-    use quick_timer_module, only : timer_end, timer_cumer, timer_begin
+    use quick_timer_module, only : timer_end, timer_cumer, timer_begin, setup_mark
     use quick_method_module, only : quick_method
      use quick_files_module, only: ioutfile, outFileName
     use quick_molspec_module, only: quick_molspec, natom, alloc
@@ -154,11 +154,13 @@
 
     ! Then do inital guess
     RECORD_TIME(timer_begin%TIniGuess)
+    call setup_mark(iOutFile, master, 'start of initial guess')
 
     ! a. SAD intial guess
     ! quick_method%SAD is cleared when MFCC is requested, so this is skipped
     ! for MFCC runs and the MFCC guess is used instead.
     if (quick_method%SAD) SAFE_CALL(getSadGuess(ierr))
+    call setup_mark(iOutFile, master, 'SAD guess')
     if (quick_method%writeSAD) then
        call quick_exit(iOutFile,ierr)
     end if
@@ -181,6 +183,7 @@
 #endif
         SAFE_CALL(mfcc_check_atom_order(ierr))
         call mfcc(quick_molspec%natom)
+    call setup_mark(iOutFile, master, 'MFCC fragmentation')
 
         ! MFCCFRAG stops here. The point is to look at the fragmentation before
         ! committing to anything expensive: no basis is read, no fragment SCF is
@@ -202,6 +205,7 @@
         endif
 
         SAFE_CALL(mfcc_fragment_scf(ierr))
+    call setup_mark(iOutFile, master, 'MFCC fragment SCFs')
 #ifdef MPIV
         if (bMPI .and. .not.master) close(iOutFile)
 #endif
@@ -215,6 +219,7 @@
     ! are not allocated (after the MFCC fragment SCFs above, which use them).
     dense_prim_tables = .not. pair_list_only()
     SAFE_CALL(getMol(ierr))
+    call setup_mark(iOutFile, master, 'getMol (full system, basis)')
 
     ! Assemble the MFCC guess now that the global basis exists. getMol is what
     ! fills matombases/matombasef, the global half of the index mapping the
@@ -227,6 +232,7 @@
     ! both would mean assembling the global guess and then overwriting the
     ! density it produced.
     if (quick_method%MFCC .and. master .and. .not.quick_method%mfccdc) call MFCC_initial_guess
+    call setup_mark(iOutFile, master, 'MFCC global guess assembly')
 
     if (master .and. quick_method%writechk) then
         call chk_init(natom, nbasis)
@@ -245,6 +251,7 @@
                      quick_molspec%molchg, quick_molspec%iAtomType)
       call gpu_upload_xyz(xyz)
       call gpu_upload_atom_and_chg(quick_molspec%iattype, quick_molspec%chg)
+      call setup_mark(iOutFile, master, 'GPU setup')
     endif
 #endif
 
@@ -262,12 +269,14 @@
     ! if it is div&con method, begin fragmetation step, initial and setup
     ! div&con variables
     if (quick_method%DIVCON .or. quick_method%DCMP2only) call inidivcon(quick_molspec%natom)
+    call setup_mark(iOutFile, master, 'inidivcon (DnC setup)')
 
     ! The subsystem-local MFCC guess has to come after inidivcon: it writes into
     ! Pdcsub, which inidivcon allocates, and it needs dcsub/dclogic to know which
     ! basis functions each subsystem owns. Every rank takes part, because after
     ! the fermiSCF parallelization each rank holds only its own subsystems.
     if (quick_method%mfccdc) SAFE_CALL(mfcc_local_guess(ierr))
+    call setup_mark(iOutFile, master, 'MFCC per-subsystem guess')
 
     ! if it is not opt job, begin single point calculation
     if(.not.quick_method%opt)then
@@ -281,7 +290,9 @@
 !   else
         if (dense_prim_tables) then
             call getEriPrecomputables   ! pre-calculate 2 indices coeffecient to save time
+            call setup_mark(iOutFile, master, 'dense primitive tables (getEriPrecomputables)')
             call schwarzoff ! pre-calculate schwarz cutoff criteria
+            call setup_mark(iOutFile, master, 'dense Schwarz bounds (schwarzoff)')
         endif
 
         ! List of significant shell pairs for divide and conquer, built
@@ -291,6 +302,7 @@
         ! with PAIRLIST or CFMM (use_pair_list).
         if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. use_pair_list()) then
             SAFE_CALL(build_shell_pair_list(ierr))
+            call setup_mark(iOutFile, master, 'shell-pair list')
             if (dense_prim_tables .and. master) call check_shell_pair_list(iOutFile)
             ! integral screening on the DnC patterns instead of the dense
             ! cutmatrix/dcconnect tables (quick_dnc_screen_module)
@@ -298,6 +310,7 @@
                 call scr_setup()
                 scr_on = .true.
                 if (master) call scr_report(iOutFile)
+                call setup_mark(iOutFile, master, 'CPU pattern screening setup')
             endif
         endif
     endif
@@ -318,9 +331,11 @@
         quick_basis%ktype, quick_basis%kprim, quick_basis%kshell,quick_basis%Ksumtype, &
         quick_basis%Qnumber, quick_basis%Qstart, quick_basis%Qfinal, quick_basis%Qsbasis, quick_basis%Qfbasis, &
         quick_basis%gccoeff, quick_basis%cons, quick_basis%gcexpo, quick_basis%KLMN)
+        call setup_mark(iOutFile, master, 'GPU basis upload')
       ! GPUPAIRCUT: per-pair cutoffs on the GPU instead of the dense tables
       call gpu_upload_paircut(gpuPairCut)
       call gpu_upload_cutoff_matrix(Ycutoff, cutPrim)
+      call setup_mark(iOutFile, master, 'GPU cutoff matrix / per-pair tables')
       ! GPUPAIRCUT, DnC RHF energies: density maxima and subsystem connectivity
       ! from the DnC patterns on the GPU, instead of the dense cutmatrix and
       ! dcconnect (scr_setup is the CPU pattern screening's setup)
@@ -331,6 +346,7 @@
         call scr_gpu_pattern_upload(gpuPattern)
         if (.not. gpuPattern) scr_on = .false.
         if (gpuPattern .and. master) call scr_report(iOutFile)
+        call setup_mark(iOutFile, master, 'GPU pattern screening setup')
       endif
       if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. .not. gpuPattern) call gpu_upload_dcconnect(DCConnect)
       ! said once at setup (outside the energy block the test suite compares),
@@ -341,6 +357,7 @@
            '(" GPUPAIRCUT ACTIVE: operator on the Fock pattern, ",i0," values (",f0.3," GB), for ",i0, &
            &" subsystem-block elements")') scr_gpu_pato_nval, dble(scr_gpu_pato_nval)*8.0d0/1024.0d0**3, scr_gpu_pato_ncomp
       call gpu_upload_oei(quick_molspec%nExtAtom, quick_molspec%extxyz, quick_molspec%extchg, ierr)
+      call setup_mark(iOutFile, master, 'GPU one-electron upload')
     endif
 #endif
 
@@ -351,6 +368,7 @@
 #endif
 
     RECORD_TIME(timer_end%TIniGuess)
+    call setup_mark(iOutFile, master, 'end of initial guess')
     timer_cumer%TIniGuess=timer_cumer%TIniGuess+timer_end%TIniGuess-timer_begin%TIniGuess &
                           -(timer_end%T2elb-timer_begin%T2elb)
 

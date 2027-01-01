@@ -515,4 +515,36 @@ module quick_timer_module
     end subroutine get_mgpu_time
 #endif
 
+    !-----------------------------------------------------------------!
+    ! QUICK_SETUP_TIMES=1: wall-clock time of each setup step, one line  !
+    ! per call ("SETUP TIME: <label>  +<since last> s  (<since first> s)"). !
+    ! Written by the caller's master rank only (doprint). No output and   !
+    ! no cost beyond one environment lookup otherwise.                    !
+    !-----------------------------------------------------------------!
+    subroutine setup_mark(io, doprint, label)
+        integer, intent(in) :: io
+        logical, intent(in) :: doprint
+        character(len=*), intent(in) :: label
+        logical, save :: checked = .false., on = .false.
+        integer(kind=8), save :: c0 = 0, clast = 0
+        integer(kind=8) :: c, rate
+        integer :: stat
+        character(len=8) :: sval
+        if (.not. checked) then
+            checked = .true.
+            call get_environment_variable('QUICK_SETUP_TIMES', sval, status=stat)
+            on = (stat == 0 .and. sval(1:1) == '1')
+            call system_clock(c0, rate)
+            clast = c0
+        endif
+        if (.not. on) return
+        call system_clock(c, rate)
+        if (doprint) then
+            write(io,'(" SETUP TIME: ",a," +",f10.2," s  (",f10.2," s)")') label, &
+                dble(c-clast)/dble(rate), dble(c-c0)/dble(rate)
+            call flush(io)
+        endif
+        clast = c
+    end subroutine setup_mark
+
 end module quick_timer_module
