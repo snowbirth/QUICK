@@ -1645,6 +1645,16 @@ extern "C" void gpu_upload_pattern_dval_(QUICKDouble* dval, long long* n)
     (void) dval; (void) n;
 }
 
+// the pair-list source of the cutoffs is CUDA-only (gpu_list_tables() is
+// false on HIP builds), so this is never reached there
+extern "C" void gpu_upload_cutoff_list_(int* npair, int* ish, int* jsh, QUICKDouble* q,
+        long long* poff, long long* nprim, QUICKDouble* cutprim)
+{
+    (void) npair; (void) ish; (void) jsh; (void) q; (void) poff; (void) nprim; (void) cutprim;
+    fprintf(stderr, "gpu_upload_cutoff_list_: not available on HIP builds\n");
+    exit(1);
+}
+
 // the Fock-pattern operator needs the DnC patterns, which HIP declines
 extern "C" void gpu_upload_pattern_o_(int* nbasis, int* ao_atom, long long* nvalO, long long* ncompact)
 {

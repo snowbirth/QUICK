@@ -252,8 +252,12 @@ for n in plain pairlist cfmm paircut cfmmpc; do $RUN $n.in > $n.log 2>&1; done
 # of the pattern values against the dense cutmatrix
 cp paircut.in paircutd.in
 cp paircut.in paircutck.in
+cp paircut.in paircutdt.in
 QUICK_GPUPAIRCUT_DENSEP=1 $RUN paircutd.in > paircutd.log 2>&1
 QUICK_SCREEN_CHECK=1 $RUN paircutck.in > paircutck.log 2>&1
+# GPUPAIRCUT normally takes the Schwarz bounds and primitive cutoffs from the
+# shell-pair list (no dense host tables); paircutdt keeps the dense tables (A/B)
+QUICK_GPU_DENSE_TABLES=1 $RUN paircutdt.in > paircutdt.log 2>&1
 QUICK_CFMM_OVERLAP=1 $RUN cfmmov.in > cfmmov.log 2>&1
 QUICK_CFMM_STATS=1 $RUN cfmmst.in > cfmmst.log 2>&1
 # compact-O (DENSDIIS: the subsystem blocks of the operator on the GPU; no
@@ -284,7 +288,7 @@ QUICK_CFMM_OVERLAP=1 QUICK_PATTERN_O=0 $RUN patocfovold.in > patocfovold.log 2>&
 QUICK_CFMM_OVERLAP=1 QUICK_COMPACT_O=0 $RUN patocfovd.in > patocfovd.log 2>&1
 REF=$(grep 'TOTAL ENERGY' "$TOP/test/saved/ene_gly6_rhf_sto3g_divcon_atom.out" | awk '{print $NF}')
 log "smoke test (gly6 DnC, reference $REF):"
-for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc paircutd paircutck; do
+for n in plain pairlist cfmm cfmmov cfmmst paircut cfmmpc paircutd paircutck paircutdt; do
   log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
       "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)" \
       "  GPUPAIRCUT line: $(grep -c 'GPU PAIR CUTOFFS' $n.out)  active: $(grep -c 'GPUPAIRCUT ACTIVE' $n.out)"

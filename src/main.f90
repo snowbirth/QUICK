@@ -54,6 +54,7 @@
     use quick_basis_module, only: quick_basis, aexp, cutprim, dcoeff, itype, &
             jbasis, jshell, maxcontract, ncontract, nprim, nshell, Ycutoff, gpu_eri_onthefly, gpu_pair_cutoffs, &
             gpu_pair_patterns
+    use quick_shellpair_module, only: quick_spl
     use quick_molspec_module, only : xyz
     use quick_method_module, only: delete, upload
     use quick_divcon_module, only: DCConnect
@@ -69,6 +70,7 @@
 #endif
 
     implicit none
+    logical :: gpuListTables = .false.  ! gpu_list_tables(): GPU cutoffs from the shell-pair list
 
     integer :: fail
     logical :: failed = .false.         ! flag to indicates SCF fail or OPT fail
@@ -217,7 +219,11 @@
     ! A serial divide and conquer energy builds its Fock matrix from the
     ! shell-pair list alone, so the dense primitive-pair tables and Ycutoff
     ! are not allocated (after the MFCC fragment SCFs above, which use them).
-    dense_prim_tables = .not. pair_list_only()
+    ! GPUPAIRCUT (CUDA, closed shell): the GPU takes its Schwarz bounds and
+    ! primitive cutoffs from the shell-pair list as well, so neither the dense
+    ! primitive tables nor the nshell^2 Schwarz tables are built
+    gpuListTables = gpu_list_tables()
+    dense_prim_tables = .not. (pair_list_only() .or. gpuListTables)
     SAFE_CALL(getMol(ierr))
     call setup_mark(iOutFile, master, 'getMol (full system, basis)')
 
@@ -300,7 +306,7 @@
         ! Every MPI rank builds the same list (and the screening data), so
         ! that each can take its share of the pair-list Fock build. Only
         ! with PAIRLIST or CFMM (use_pair_list).
-        if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. use_pair_list()) then
+        if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. (use_pair_list() .or. gpuListTables)) then
             SAFE_CALL(build_shell_pair_list(ierr))
             call setup_mark(iOutFile, master, 'shell-pair list')
             if (dense_prim_tables .and. master) call check_shell_pair_list(iOutFile)
@@ -334,7 +340,12 @@
         call setup_mark(iOutFile, master, 'GPU basis upload')
       ! GPUPAIRCUT: per-pair cutoffs on the GPU instead of the dense tables
       call gpu_upload_paircut(gpuPairCut)
-      call gpu_upload_cutoff_matrix(Ycutoff, cutPrim)
+      if (gpuListTables) then
+        call gpu_upload_cutoff_list(quick_spl%npair, quick_spl%ish, quick_spl%jsh, quick_spl%q, &
+             quick_spl%poff, quick_spl%nprim, quick_spl%cutprim)
+      else
+        call gpu_upload_cutoff_matrix(Ycutoff, cutPrim)
+      endif
       call setup_mark(iOutFile, master, 'GPU cutoff matrix / per-pair tables')
       ! GPUPAIRCUT, DnC RHF energies: density maxima and subsystem connectivity
       ! from the DnC patterns on the GPU, instead of the dense cutmatrix and
@@ -347,6 +358,11 @@
         if (.not. gpuPattern) scr_on = .false.
         if (gpuPattern .and. master) call scr_report(iOutFile)
         call setup_mark(iOutFile, master, 'GPU pattern screening setup')
+      endif
+      if (gpuListTables .and. .not. gpuPattern) then
+        ! no dense dcconnect either: the pattern screening has to be on
+        call PrtErr(iOutFile,'GPUPAIRCUT without dense tables needs the DnC pattern screening on the GPU.')
+        call quick_exit(iOutFile,1)
       endif
       if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. .not. gpuPattern) call gpu_upload_dcconnect(DCConnect)
       ! said once at setup (outside the energy block the test suite compares),
@@ -552,6 +568,24 @@ contains
             if (stat == 0 .or. stat == -1) use_pair_list = .true.
         enddo
     end function use_pair_list
+
+    ! GPUPAIRCUT on CUDA, closed shell (gpu_pair_patterns): Schwarz bounds and
+    ! primitive cutoffs for the GPU from the shell-pair list, no dense host
+    ! tables. QUICK_GPU_DENSE_TABLES=1 keeps the dense tables (A/B).
+    logical function gpu_list_tables()
+        integer :: stat
+        gpu_list_tables = .false.
+#if defined(CUDA) || defined(CUDA_MPIV)
+        gpu_list_tables = gpu_pair_patterns()
+        call get_environment_variable('QUICK_GPU_DENSE_TABLES', status=stat)
+        if (stat == 0 .or. stat == -1) gpu_list_tables = .false.
+        ! the check modes compare with the dense tables
+        call get_environment_variable('QUICK_SCREEN_CHECK', status=stat)
+        if (stat == 0 .or. stat == -1) gpu_list_tables = .false.
+        call get_environment_variable('QUICK_PAIR_ERI_CHECK', status=stat)
+        if (stat == 0 .or. stat == -1) gpu_list_tables = .false.
+#endif
+    end function gpu_list_tables
 
     logical function pair_list_only()
         integer :: stat

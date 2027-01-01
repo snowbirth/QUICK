@@ -28,6 +28,7 @@ extern "C" void gpu_upload_atom_and_chg_(int *, QUICKDouble *);
 extern "C" void gpu_upload_cutoff_(QUICKDouble *, QUICKDouble *, QUICKDouble *,
         QUICKDouble *, QUICKDouble *);
 extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble *, QUICKDouble *);
+extern "C" void gpu_upload_cutoff_list_(int *, int *, int *, QUICKDouble *, long long *, long long *, QUICKDouble *);
 extern "C" void gpu_upload_dcconnect_(int *);
 extern "C" void gpu_upload_onthefly_(bool *);
 extern "C" void gpu_upload_paircut_(bool *);

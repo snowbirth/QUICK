@@ -47,6 +47,7 @@
      integer II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2, I, J
      common /hrrstore/II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2
      double precision tst, te, tred
+     double precision :: nocutmatrix(1,1) = 0.0d0   ! placeholder when cutmatrix is not allocated
 #ifdef MPIV
      integer ierror
      double precision :: Eelsum, Excsum, aelec, belec
@@ -137,8 +138,15 @@
 
         call gpu_upload_calculated(quick_qm_struct%o,quick_qm_struct%co, &
         quick_qm_struct%vec,quick_qm_struct%dense)
-        call gpu_upload_cutoff(cutmatrix,quick_method%integralCutoff,quick_method%primLimit,quick_method%DMCutoff, &
-                                quick_method%coreIntegralCutoff)
+        if (allocated(cutmatrix)) then
+           call gpu_upload_cutoff(cutmatrix,quick_method%integralCutoff,quick_method%primLimit,quick_method%DMCutoff, &
+                                   quick_method%coreIntegralCutoff)
+        else
+           ! no dense tables (GPUPAIRCUT from the pair list): the GPU reads the
+           ! pattern values below, the matrix argument is not used
+           call gpu_upload_cutoff(nocutmatrix,quick_method%integralCutoff,quick_method%primLimit, &
+                                   quick_method%DMCutoff, quick_method%coreIntegralCutoff)
+        endif
         ! GPUPAIRCUT with the DnC patterns: the density maxima of this cycle
         ! (scr_update above) instead of the dense cutmatrix (not uploaded then)
         call scr_gpu_dval_upload()
