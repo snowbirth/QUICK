@@ -408,6 +408,12 @@ contains
             .and. (.not. quick_method%MP2) .and. (.not. quick_method%DCMP2only) &
             .and. (.not. quick_method%grad) .and. (.not. quick_method%ext_grid) &
             .and. (.not. quick_method%esp_charge)
+#if defined(CUDA) || defined(CUDA_MPIV)
+      ! GPUPAIRCUT (CUDA): the kernels read per-pair values (steps 1 and 5),
+      ! never the dense Apri/Kpri/Ppri/Xcoeff, so the host does not build
+      ! them either (jbasis^2 x 21 doubles: ~38 GB at 3,263 atoms)
+      gpu_eri_onthefly = gpu_eri_onthefly .or. gpu_pair_cutoffs()
+#endif
    end function gpu_eri_onthefly
 
 
