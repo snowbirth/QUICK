@@ -656,26 +656,26 @@ endif
          NtempN=nbasisdc(itt)
 
 #if (defined(CUDA) || defined(CUDA_MPIV)) && !defined(HIP)
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
-                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(ifrag)%m(1,1), &
+                 NtempN, Xdcsub(ifrag)%m(1,1), NtempN, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, holddc, NNMax, 0.0d0, Odcsub(ifrag)%m(1,1),NtempN)
 
 #elif defined HIP || defined HIP_MPIV
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
-                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(ifrag)%m(1,1), &
+                 NtempN, Xdcsub(ifrag)%m(1,1), NtempN, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, holddc, NNMax, 0.0d0, Odcsub(ifrag)%m(1,1),NtempN)
 
 #else
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
-                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(ifrag)%m(1,1), &
+                 NtempN, Xdcsub(ifrag)%m(1,1), NtempN, 0.0d0, holddc,NNMax)
 
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, holddc, NNMax, 0.0d0, Odcsub(ifrag)%m(1,1),NtempN)
 #endif
 
            ! Now diagonalize the operator matrix. MAT_DIAG is the architecture
@@ -685,7 +685,7 @@ endif
            ! branch used to call a broken 9-argument "cuda_diag" that
            ! silently linked against the unrelated 5-parameter CUDA_DIAG.
            RECORD_TIME(timer_begin%TDiag)
-           call MAT_DIAG(Odcsub(1,1,ifrag), NNMax, NtempN, eValDCSub(1,ifrag), VECtemp)
+           call MAT_DIAG(Odcsub(ifrag)%m(1,1), NtempN, NtempN, eValDCSub(1,ifrag), VECtemp)
            RECORD_TIME(timer_end%TDiag)
 
            Ttmp=Ttmp+timer_end%TDiag-timer_begin%TDiag
@@ -694,13 +694,13 @@ endif
            ! Calculate C = XC' and form a new density matrix.
            ! The C' is from the above diagonalization.  Also, save the previous
 
-           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, VECtemp, NNMax, 0.0d0, dcco,NNMax)
+           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, VECtemp, NtempN, 0.0d0, dcco,NNMax)
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               codcsub(I,J,ifrag)=dcco(I,J)
-               codcsubtran(I,J,ifrag)=dcco(I,J)
+               codcsub(ifrag)%m(I,J)=dcco(I,J)
+               codcsubtran(ifrag)%m(I,J)=dcco(I,J)
             enddo
          enddo
       enddo
@@ -779,26 +779,26 @@ endif
 
 #if (defined(CUDA) || defined(CUDA_MPIV)) && !defined(HIP)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, OBdcsub(1,1,ifrag), &
-                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, OBdcsub(ifrag)%m(1,1), &
+                 NtempN, Xdcsub(ifrag)%m(1,1), NtempN, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, holddc, NNMax, 0.0d0, OBdcsub(1,1,ifrag),NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, holddc, NNMax, 0.0d0, OBdcsub(ifrag)%m(1,1),NtempN)
 
 #elif defined HIP || defined HIP_MPIV
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, OBdcsub(1,1,ifrag), &
-                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, OBdcsub(ifrag)%m(1,1), &
+                 NtempN, Xdcsub(ifrag)%m(1,1), NtempN, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, holddc, NNMax, 0.0d0, OBdcsub(1,1,ifrag),NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, holddc, NNMax, 0.0d0, OBdcsub(ifrag)%m(1,1),NtempN)
 
 #else
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, OBdcsub(1,1,ifrag), &
-                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, OBdcsub(ifrag)%m(1,1), &
+                 NtempN, Xdcsub(ifrag)%m(1,1), NtempN, 0.0d0, holddc,NNMax)
 
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, holddc, NNMax, 0.0d0, OBdcsub(1,1,ifrag),NNMax)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, holddc, NNMax, 0.0d0, OBdcsub(ifrag)%m(1,1),NtempN)
 #endif
            ! Now diagonalize the operator matrix. MAT_DIAG is the architecture
            ! agnostic wrapper; it dispatches to MAGMA/rocSOLVER/LAPACK as
@@ -807,7 +807,7 @@ endif
            ! branch used to call a broken 9-argument "cuda_diag" that
            ! silently linked against the unrelated 5-parameter CUDA_DIAG.
            RECORD_TIME(timer_begin%TDiag)
-           call MAT_DIAG(OBdcsub(1,1,ifrag), NNMax, NtempN, evalbdcsub(1,ifrag), VECtemp)
+           call MAT_DIAG(OBdcsub(ifrag)%m(1,1), NtempN, NtempN, evalbdcsub(1,ifrag), VECtemp)
            RECORD_TIME(timer_end%TDiag)
 
          Ttmp=Ttmp+timer_end%TDiag-timer_begin%TDiag
@@ -815,13 +815,13 @@ endif
 
            ! Calculate C = XC' and form a new density matrix.
            ! The C' is from the above diagonalization.  Also, save the previous
-           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
-                 NNMax, VECtemp, NNMax, 0.0d0, dcco,NNMax)
+           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(ifrag)%m(1,1), &
+                 NtempN, VECtemp, NtempN, 0.0d0, dcco,NNMax)
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               cobdcsub(I,J,ifrag)=dcco(I,J)
-               cobdcsubtran(I,J,ifrag)=dcco(I,J)
+               cobdcsub(ifrag)%m(I,J)=dcco(I,J)
+               cobdcsubtran(ifrag)%m(I,J)=dcco(I,J)
             enddo
          enddo
       enddo
@@ -1296,7 +1296,7 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
       enddo
 
       ! g^k_K = sum_I C_IK (A C)_IK, one DGEMM plus an O(n^2) contraction.
-      cloc(1:ntt,1:ntt) = COBdcsub(1:ntt,1:ntt,ifrag)
+      cloc(1:ntt,1:ntt) = COBdcsub(ifrag)%m(1:ntt,1:ntt)
       call MAT_DGEMM('n','n',ntt,ntt,ntt,1.0d0,aloc,nnmaxl,cloc,nnmaxl,0.0d0,bloc,nnmaxl)
       do K=1,ntt
          temp1=0.0d0
@@ -1398,7 +1398,7 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
 #endif
       do I=1,nbasisdc(itt)
          do J=1,nbasisdc(itt)
-            PBdcsubtran(I,J,ifrag)=0.0d0
+            PBdcsubtran(ifrag)%m(I,J)=0.0d0
          enddo
       enddo
    enddo
@@ -1424,14 +1424,14 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
          if(dabs(fermitemp).ge.0.00000000001d0)then
             do I=1,nbasisdc(itt)
                if (quick_method%UNRST) then
-                  temp1=COBdcsub(I,K,ifrag)*fermitemp
+                  temp1=COBdcsub(ifrag)%m(I,K)*fermitemp
                else
-                  temp1=COBdcsub(I,K,ifrag)*fermitemp*2.0d0
+                  temp1=COBdcsub(ifrag)%m(I,K)*fermitemp*2.0d0
                endif
                do J=I,nbasisdc(itt)
-                  temp2=COBdcsubtran(J,K,ifrag)
+                  temp2=COBdcsubtran(ifrag)%m(J,K)
                   DENSEJI=temp1*temp2
-                  Pbdcsubtran(J,I,ifrag)=Pbdcsubtran(J,I,ifrag)+DENSEJI
+                  Pbdcsubtran(ifrag)%m(J,I)=Pbdcsubtran(ifrag)%m(J,I)+DENSEJI
                enddo
             enddo
          endif
@@ -1448,8 +1448,8 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
 #endif
       do I=1,nbasisdc(itt)
          do J=I,nbasisdc(itt)
-            PBdcsub(I,J,ifrag)=Pbdcsubtran(J,I,ifrag)
-            PBdcsub(J,I,ifrag)=PBdcsub(I,J,ifrag)
+            PBdcsub(ifrag)%m(I,J)=Pbdcsubtran(ifrag)%m(J,I)
+            PBdcsub(ifrag)%m(J,I)=PBdcsub(ifrag)%m(I,J)
          enddo
       enddo
    enddo
@@ -1477,8 +1477,8 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      quick_qm_struct%denseb(itemp,jtemp)= quick_qm_struct%denseb(itemp,jtemp)+ &
                            invdcoverlap(Iblockatom,Jblockatom)* &
-                           PBdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
-                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,ifrag)
+                           PBdcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
+                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1)
                   enddo
                endif
                Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1

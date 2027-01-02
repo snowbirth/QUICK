@@ -84,7 +84,7 @@ RECORD_TIME(timer_begin%TMP2)
 #endif
  do i=1,nbasisdc(itt)
   do j=1,nbasisdc(itt)
-    quick_qm_struct%co(i,j)=COdcsub(i,j,ifrag)
+    quick_qm_struct%co(i,j)=COdcsub(ifrag)%m(i,j)
   enddo
  enddo
 

@@ -53,11 +53,18 @@ module quick_divcon_module
     integer, dimension(:), allocatable :: kShellS,kShellF
     integer, dimension(:,:,:), allocatable :: DCLogic
     double precision, dimension(:,:), allocatable :: invDCOverlap
-    double precision, dimension(:,:,:), allocatable :: ODCSub,PDCSub,XDCSub,SMatrixDCSub, &
-                                                       coDCSub,PDCSubtran,coDCSubtran,OneDCSub
+    ! Per-subsystem matrices, each at its own size: X(ifrag)%m(1:nbasisdc(itt),
+    ! 1:nbasisdc(itt)) for this rank's fragment ifrag (subsystem itt). They
+    ! were one (NNmax, NNmax, nfrags) array each, padded to the largest
+    ! subsystem (3x the memory on trypsin 3,263).
+    type dc_block
+        double precision, allocatable :: m(:,:)
+    end type dc_block
+    type(dc_block), dimension(:), allocatable :: ODCSub,PDCSub,XDCSub,SMatrixDCSub, &
+                                                 coDCSub,PDCSubtran,coDCSubtran,OneDCSub
     double precision, dimension(:,:), allocatable :: ODCSubtemp,VECtemp
-    double precision, dimension(:,:,:), allocatable :: OBDCSub,PBDCSub,cobDCSub,PBDCSubtran, &
-                                                       cobDCSubtran,OBDCSubtemp
+    type(dc_block), dimension(:), allocatable :: OBDCSub,PBDCSub,cobDCSub,PBDCSubtran,cobDCSubtran
+    double precision, dimension(:,:,:), allocatable :: OBDCSubtemp
     double precision, dimension(:,:), allocatable :: Vtemp,EVEC1temp,eValDCSub,eValbDCSub
     double precision, dimension(:), allocatable :: EVAL1temp,IDEGEN1temp
     logical, dimension(:,:), allocatable :: disDivMFCC

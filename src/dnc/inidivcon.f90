@@ -95,6 +95,7 @@ subroutine inidivcon(natomsaved)
   integer, PARAMETER :: ownmax = 15
   integer,dimension (ownmax) :: incore,inbuff ! Reads DNC files line by line
   integer :: nfrags,ifrag
+  integer :: nbdc                             ! basis functions of one subsystem
   logical,allocatable:: isbuf(:)              ! atom is in buffer1 of the subsystem at hand (dclogic)
   ! Reduced copies of the fragment distribution used only by the
   ! unsupported-combination check further down. Declared here rather than
@@ -1056,16 +1057,25 @@ subroutine inidivcon(natomsaved)
       nfrags = mpi_dc_fragn(quick_comm_rank)
    endif
 #endif
-   allocate(Odcsub(NNmax,NNmax,nfrags))
    call setup_mark(iOutFile, master, 'inidivcon: connection matrix and MPI setup')
-   allocate(codcsub(NNmax,NNmax,nfrags))
-   allocate(codcsubtran(NNmax,NNmax,nfrags))
-   allocate(Pdcsub(NNmax,NNmax,nfrags))
-   allocate(Pdcsubtran(NNmax,NNmax,nfrags))
-   allocate(Xdcsub(NNmax,NNmax,nfrags))
-   allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
+   ! per-subsystem matrices at their own size, nbasisdc x nbasisdc (no padding
+   ! to NNmax): X(ifrag)%m for this rank's fragment ifrag
+   allocate(Odcsub(nfrags), codcsub(nfrags), codcsubtran(nfrags), Pdcsub(nfrags), &
+            Pdcsubtran(nfrags), Xdcsub(nfrags), Smatrixdcsub(nfrags), Onedcsub(nfrags))
+   do ifrag=1,nfrags
+      itt = ifrag
+#ifdef MPIV
+      if (bMPI) itt = mpi_dc_frag(quick_comm_rank, ifrag)
+#endif
+      nbdc = nbasisdc(itt)
+      allocate(Odcsub(ifrag)%m(nbdc,nbdc), codcsub(ifrag)%m(nbdc,nbdc), codcsubtran(ifrag)%m(nbdc,nbdc), &
+               Pdcsub(ifrag)%m(nbdc,nbdc), Pdcsubtran(ifrag)%m(nbdc,nbdc), Xdcsub(ifrag)%m(nbdc,nbdc), &
+               Smatrixdcsub(ifrag)%m(nbdc,nbdc), Onedcsub(ifrag)%m(nbdc,nbdc))
+      ! the subsystem density is read before the first Fermi search (see below)
+      Pdcsub(ifrag)%m = 0.0d0
+      Pdcsubtran(ifrag)%m = 0.0d0
+   enddo
    allocate(evaldcsub(NNmax,nfrags))
-   allocate(Onedcsub(NNmax,NNmax,nfrags))
    allocate(dclogic(ndcmax,ndcmax,nfrags))
 
    dclogic(:,:,:)=0
@@ -1108,8 +1118,7 @@ subroutine inidivcon(natomsaved)
    !
    ! Has to be here, not at upstream's original spot further up: these two are
    ! only allocated on the line above now.
-   Pdcsub = 0.0d0
-   Pdcsubtran = 0.0d0
+   ! (zeroed where they are allocated above)
 
    ! The beta set has to be distributed on the same footing as the alpha set.
    ! Leaving it global while the alpha arrays are local would mean uelectdiisdc
@@ -1118,11 +1127,16 @@ subroutine inidivcon(natomsaved)
    ! global index would only ever have 1/nranks of its fragments filled.
    if (quick_method%unrst) then
       allocate(evalbdcsub(NNmax,nfrags))
-      allocate(Obdcsub(NNmax,NNmax,nfrags))
-      allocate(Pbdcsub(NNmax,NNmax,nfrags))
-      allocate(Pbdcsubtran(NNmax,NNmax,nfrags))
-      allocate(cobdcsub(NNmax,NNmax,nfrags))
-      allocate(cobdcsubtran(NNmax,NNmax,nfrags))
+      allocate(Obdcsub(nfrags), Pbdcsub(nfrags), Pbdcsubtran(nfrags), cobdcsub(nfrags), cobdcsubtran(nfrags))
+      do ifrag=1,nfrags
+         itt = ifrag
+#ifdef MPIV
+         if (bMPI) itt = mpi_dc_frag(quick_comm_rank, ifrag)
+#endif
+         nbdc = nbasisdc(itt)
+         allocate(Obdcsub(ifrag)%m(nbdc,nbdc), Pbdcsub(ifrag)%m(nbdc,nbdc), Pbdcsubtran(ifrag)%m(nbdc,nbdc), &
+                  cobdcsub(ifrag)%m(nbdc,nbdc), cobdcsubtran(ifrag)%m(nbdc,nbdc))
+      enddo
    endif
 
 #ifdef MPIV
@@ -1332,8 +1346,8 @@ subroutine Onedivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Onedcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
+                 Onedcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%oneElecO(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1382,8 +1396,8 @@ subroutine Xdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Xdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
+                 Xdcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%x(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1431,8 +1445,8 @@ subroutine Odivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Odcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
+                 Odcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%o(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1483,8 +1497,8 @@ subroutine OBdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Obdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
+                 Obdcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%ob(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1532,8 +1546,8 @@ subroutine Pdcdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
+                 Pdcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%dense(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1581,8 +1595,8 @@ subroutine PBdcdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Pbdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
+                 Pbdcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%denseb(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1631,8 +1645,8 @@ subroutine divideS
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Smatrixdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                    kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag)=quick_qm_struct%s(itemp,jtemp)
+                 Smatrixdcsub(ifrag)%m(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                    kstart2+jtemp-quick_basis%first_basis_function(j2)+1)=quick_qm_struct%s(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
            enddo
@@ -1705,7 +1719,7 @@ subroutine divideX
 
      do iixiao=1,nbasisdc(itt)
         do jjxiao=1,nbasisdc(itt)
-           Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(iixiao,jjxiao,ifrag)
+           Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(ifrag)%m(iixiao,jjxiao)
         enddo
      enddo
 
@@ -1793,8 +1807,8 @@ subroutine divideX
            do K=1,nbasisdc(itt)
               sum = VECtemp(K,I)*VECtemp(K,J)*Sminhalf(K)+sum
            enddo
-           Xdcsub(I,J,ifrag) = sum
-           Xdcsub(J,I,ifrag) = Xdcsub(I,J,ifrag)
+           Xdcsub(ifrag)%m(I,J) = sum
+           Xdcsub(ifrag)%m(J,I) = Xdcsub(ifrag)%m(I,J)
         enddo
      enddo
 

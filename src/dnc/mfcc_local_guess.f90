@@ -66,7 +66,7 @@ subroutine mfcc_local_guess(ierr)
    integer, intent(inout) :: ierr
 
    integer :: k, nlen, ilen, nconuse, nfrags, ifrag, itt, jtt, iatom
-   integer :: myrank, nbad
+   integer :: myrank, nbad, ifrag_z
    integer, allocatable :: dcbmin(:), dcbmax(:)
    double precision :: nelec_recovered
    ! Coverage counters, accumulated by mfcc_add_block_to_dc below. int64
@@ -166,7 +166,9 @@ subroutine mfcc_local_guess(ierr)
       enddo
    enddo
 
-   PDCSub = 0.0d0
+   do ifrag_z = 1, size(PDCSub)
+      PDCSub(ifrag_z)%m = 0.0d0
+   enddo
    nelem_total  = 0
    nelem_placed = 0
 
@@ -393,7 +395,7 @@ subroutine mfcc_add_block_to_dc(dens, kblk, gbase, nlen, ioff, sgn)
                         bja = bjtemp - gbase + 1
                         if (bja .ge. 1 .and. bja .le. nlen) then
                            bjloc = bk2 + bjtemp - bjfirst + 1
-                           PDCSub(biloc,bjloc,bifrag) = PDCSub(biloc,bjloc,bifrag) &
+                           PDCSub(bifrag)%m(biloc,bjloc) = PDCSub(bifrag)%m(biloc,bjloc) &
                                  + sgn*dens(kblk, ioff+bia, ioff+bja)
                            placed(bia,bja) = .true.
                         endif
